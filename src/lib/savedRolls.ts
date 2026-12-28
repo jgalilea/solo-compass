@@ -8,7 +8,7 @@
  * (collectionStore.ts), in the backup, merged by `updatedAt`.
  */
 
-import { createCollection, diffById } from "./collectionStore";
+import { createCollection, diffById, type MergeOnto } from "./collectionStore";
 import { rollFormula, withEdge, type Edge } from "./diceNotation";
 import type { Dictionary } from "./i18n";
 import { makeId } from "./ids";
@@ -100,10 +100,12 @@ export async function saveSavedRollChanges(
   t: Dictionary,
   prev: SavedRoll[],
   next: SavedRoll[],
+  /** Joins each one with what's stored by then (a sync's merge). */
+  merge?: MergeOnto<SavedRoll>["merge"],
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {
-    await store.save(diffById(prev, next));
+    await store.save(diffById(prev, next), merge && { before: prev, merge });
   } catch {
     throw new SavedRollsStorageError(t.history.storageSaveError);
   }

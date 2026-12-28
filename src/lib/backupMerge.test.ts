@@ -191,7 +191,8 @@ describe("mergeData", () => {
     expect(merged.adventures.map((a) => a.id)).toEqual(["a"]);
     expect(merged.entries.map((e) => e.id)).toEqual(["e1"]);
     expect(merged.history).toEqual([]);
-    expect(merged.deleted.map((d) => d.id).sort()).toEqual(["b", "e2", "r1"]);
+    // e3 too, with a mark of its own: it was in the adventure deleted.
+    expect(merged.deleted.map((d) => d.id).sort()).toEqual(["b", "e2", "e3", "r1"]);
   });
 });
 
@@ -239,5 +240,55 @@ describe("mergeData: generators", () => {
       ["g1", "New place"],
       ["g3", "Encounter"],
     ]);
+  });
+
+  it("a name, a status and a star go by their own dates, not by who played last", () => {
+    const here = adventure("a", {
+      name: "Renamed",
+      nameUpdatedAt: 10,
+      status: "archived",
+      statusUpdatedAt: 11,
+      favorite: true,
+      favoriteUpdatedAt: 12,
+      updatedAt: 11,
+    });
+    const there = adventure("a", { name: "Old", updatedAt: 99 });
+    for (const [mine, theirs] of [
+      [here, there],
+      [there, here],
+    ] as const) {
+      const [merged] = mergeData(
+        data({ adventures: [mine] }),
+        data({ adventures: [theirs] }),
+      ).adventures;
+      expect(merged).toMatchObject({
+        name: "Renamed",
+        status: "archived",
+        favorite: true,
+        updatedAt: 99,
+      });
+    }
+  });
+
+  it("a roll's star changed last wins", () => {
+    const starred = { ...roll("r1", 5), favorite: true, favoriteUpdatedAt: 20 };
+    const plain = { ...roll("r1", 5), favorite: false };
+    const merged = (a: HistoryEntry, b: HistoryEntry) =>
+      mergeData(data({ history: [a] }), data({ history: [b] })).history[0]!.favorite;
+    expect(merged(plain, starred)).toBe(true);
+    expect(merged(starred, plain)).toBe(true);
+    expect(merged(starred, { ...plain, favoriteUpdatedAt: 30 })).toBe(false);
+  });
+
+  it("an undone deletion beats the deletion it undid, and a later one beats it", () => {
+    const side = (d: Partial<MergeData>) => data({ adventures: [adventure("a")], ...d });
+    const back = side({
+      entries: [entry("e1", "a", "x")],
+      deleted: [{ id: "e1", restoredAt: 20 }],
+    });
+    const gone = (at: number) => side({ deleted: [{ id: "e1", at }] });
+    expect(mergeData(back, gone(10)).entries).toHaveLength(1);
+    expect(mergeData(gone(10), back).entries).toHaveLength(1);
+    expect(mergeData(back, gone(30)).entries).toHaveLength(0);
   });
 });

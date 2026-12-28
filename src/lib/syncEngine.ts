@@ -15,7 +15,7 @@
  * changes waiting; when the connection comes back, if something was
  * waiting or failed; and with "Sync now".
  * Waiting leaves time for "Undo", too: a deletion that has travelled
- * can't be undone on the other devices.
+ * takes a second trip to be undone on the other devices.
  *
  * Leaving is when the person moves to another device, and closing the
  * app or the tab leaves no time to read and seal everything: so a moment
@@ -61,6 +61,7 @@ import {
 import {
   exchange,
   prepareChange,
+  STALE_AFTER,
   type ChangeInFlight,
   type PreparedChange,
   type SyncDevice,
@@ -111,7 +112,14 @@ const db = () => (store ??= createStore("solo-compass-sync", "state"));
 const loadState = () => get<SyncState>("state", db());
 const saveState = (state: SyncState) => set("state", state, db());
 
+/** Codes replaced whose boxes are still to close: apart, so they outlive the state. */
+const loadToClose = async () => (await get<string[]>("toClose", db())) ?? [];
+const saveToClose = (codes: string[]) =>
+  codes.length ? set("toClose", [...new Set(codes)], db()) : del("toClose", db());
+
 async function clearState(): Promise<void> {
+  const state = await loadState();
+  if (state?.closeCodes?.length) await saveToClose([...(await loadToClose()), ...state.closeCodes]);
   await Promise.all([del("state", db()), del("prints", db()), del("devices", db())]);
 }
 
@@ -161,7 +169,7 @@ function deviceFor(t: Dictionary): SyncDevice {
   return {
     devices: { me, load: loadDevices, save: (devices) => set("devices", devices, db()) },
     loadData: () => loadMergeData(t),
-    saveChanges: (before, after) => saveMergeChanges(t, before, after),
+    saveChanges: (before, after, exact) => saveMergeChanges(t, before, after, exact),
     announce(kinds) {
       const topics = new Set([...kinds].map((k) => TOPICS[k]).filter((x) => x !== null));
       for (const topic of topics) announceChange(topic, "sync");
@@ -172,11 +180,54 @@ function deviceFor(t: Dictionary): SyncDevice {
   };
 }
 
-const relay = (request: SyncRequest, payload?: Uint8Array) =>
-  callRelay(SYNC_RELAY_URL, request, payload);
-/** On leaving the app: the request outlives the page if it's closed right then. */
-const leavingRelay = (request: SyncRequest, payload?: Uint8Array) =>
-  callRelay(SYNC_RELAY_URL, request, payload, { keepalive: true });
+/**
+ * Goes up when a new version joins data in a way older ones didn't: they
+ * marked as received what they left out (2: undone deletions, the dates
+ * of names and stars), so once updated a device gets everything, and
+ * sends everything, once more.
+ */
+const STATE_REV = 2;
+
+const LOCK = "solo-compass-sync";
+
+/** The code changed or went while an exchange was waiting for the relay: it stops there. */
+class SupersededError extends Error {}
+/** Aborted by what changes the code; a new one for the exchanges after it. */
+let cut = new AbortController();
+
+/** An answer, unless the code it was asked with stops being this device's first. */
+function unlessCut<T>(answer: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new SupersededError());
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/** `keepalive`, on leaving the app: the request outlives the page if it's closed right then. */
+const relayFor =
+  (signal: AbortSignal, keepalive = false) =>
+  (request: SyncRequest, payload?: Uint8Array) =>
+    unlessCut(callRelay(SYNC_RELAY_URL, request, payload, { keepalive }), signal);
+
+/**
+ * What changes the code (or stops using it), never in the middle of an
+ * exchange: that one would end by saving the old code over the new one.
+ * This tab's stops waiting for the relay; another tab's is waited for.
+ */
+async function exclusively<T>(work: () => Promise<T>): Promise<T> {
+  cut.abort();
+  cut = new AbortController();
+  const alone = async () => {
+    forgetPrepared();
+    return await work();
+  };
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (locks) return (await locks.request(LOCK, alone)) as T;
+  while (running) await running;
+  return alone();
+}
 
 /** Automatic exchanges made today (UTC), by every tab of this device. */
 function exchangesToday(now = Date.now()): { day: string; count: number } {
@@ -382,6 +433,8 @@ function leave(): void {
 /** Another code, or none: what was prepared or sent for the old one is no longer this device's business. */
 function forgetPrepared(): void {
   clearTimeout(prepareTimer);
+  // One being prepared right now is for the old code too.
+  changeStamp++;
   prepared = null;
   inFlight = null;
   othersSeenAt = 0;
@@ -437,7 +490,7 @@ async function run(reason: Reason): Promise<void> {
     if (exchangesToday(now).count >= DAILY_EXCHANGES) return pause("daily", 0);
   }
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (locks) await locks.request("solo-compass-sync", () => cycle(t, reason));
+  if (locks) await locks.request(LOCK, () => cycle(t, reason));
   else await cycle(t, reason);
 }
 
@@ -449,6 +502,13 @@ const FRESH: Partial<Record<Reason, number>> = {
 };
 /** Sending what changed: nothing to send, no request. */
 const SENDS = new Set<Reason>(["change", "leaving"]);
+
+/** Everything comes in, and goes out, once more: the merge sorts it out. */
+async function startOver(state: SyncState): Promise<void> {
+  await set("prints", new Map(), db());
+  Object.assign(state, { epoch: null, since: null, gen: 0, rev: STATE_REV });
+  await saveState(state);
+}
 
 async function cycle(t: Dictionary, reason: Reason): Promise<void> {
   const state = await loadState();
@@ -468,11 +528,18 @@ async function cycle(t: Dictionary, reason: Reason): Promise<void> {
   if (
     !flying &&
     fresh &&
+    state.epoch !== null &&
     state.lastSyncAt &&
     Date.now() - state.lastSyncAt < fresh &&
     status?.state === "ok"
   )
     return;
+  // Not while a change is on its way (its answer is for the state it left with), nor
+  // before the question an almost year-old one has to ask.
+  const stale = state.lastSyncAt !== null && Date.now() - state.lastSyncAt > STALE_AFTER;
+  if (state.rev !== STATE_REV && !flying && !stale) {
+    await startOver(state);
+  }
   clearTimeout(changeTimer);
   clearTimeout(prepareTimer);
   prepared = null;
@@ -480,16 +547,17 @@ async function cycle(t: Dictionary, reason: Reason): Promise<void> {
   firstPendingAt = 0;
   setSyncPending(false);
   setSyncBusy(true);
+  const { signal } = cut;
   try {
     const outcome = await exchange(
       deviceFor(t),
-      reason === "leaving" ? leavingRelay : relay,
+      relayFor(signal, reason === "leaving"),
       keys,
       state,
       Date.now,
       {
         onlyToSend: SENDS.has(reason),
-        ...(flying ? { inFlight: flying } : {}),
+        ...(flying ? { inFlight: { ...flying, result: unlessCut(flying.result, signal) } } : {}),
       },
     );
     if (outcome.kind === "ok" && outcome.skipped) return;
@@ -502,7 +570,7 @@ async function cycle(t: Dictionary, reason: Reason): Promise<void> {
         waitUntil = outcome.wait > 0 ? Date.now() + outcome.wait * 1000 : 0;
         saveSyncStatus({ state: "ok", at: Date.now(), skew: outcome.skew });
         if (outcome.followUp) again ??= "follow-up";
-        if (outcome.state.closeCodes?.length) await closeReplaced(outcome.state.closeCodes);
+        if (outcome.state.closeCodes?.length) await closeReplaced(outcome.state.closeCodes, signal);
         break;
       case "stale":
         saveSyncStatus({ state: "stale", since: Date.now(), lastSyncAt: outcome.lastSyncAt });
@@ -514,20 +582,35 @@ async function cycle(t: Dictionary, reason: Reason): Promise<void> {
         await failed(outcome.error, outcome.retryAfter);
         break;
     }
+  } catch (error) {
+    // Nothing failed: what comes next goes with the new code, or with none.
+    if (!(error instanceof SupersededError)) throw error;
   } finally {
     setSyncBusy(false);
   }
 }
 
-async function closeReplaced(codes: string[]): Promise<void> {
+/** Closes the boxes of codes no longer used; gives back the ones it couldn't. */
+async function closeBoxes(codes: string[], signal: AbortSignal): Promise<string[]> {
   const left: string[] = [];
   for (const code of codes) {
     const secret = parseCode(code);
     if (!secret) continue;
     const keys = await deriveKeys(secret);
-    const result = await relay({ v: 1, op: "close", box: keys.box, pass: keys.pass });
+    const result = await relayFor(signal)({ v: 1, op: "close", box: keys.box, pass: keys.pass });
     if (!result.ok && result.error !== "closed" && result.error !== "forbidden") left.push(code);
   }
+  return left;
+}
+
+/** With no code here any more, no exchange will do it: tried once now, else with the next code. */
+async function closeLeftovers(): Promise<void> {
+  const codes = await loadToClose();
+  if (codes.length) await saveToClose(await closeBoxes(codes, cut.signal));
+}
+
+async function closeReplaced(codes: string[], signal: AbortSignal): Promise<void> {
+  const left = await closeBoxes(codes, signal);
   const state = await loadState();
   if (!state) return;
   if (left.length) state.closeCodes = left;
@@ -678,16 +761,27 @@ export async function currentCode(): Promise<string | null> {
 
 /** A new code (sync turned on here first) or another device's. */
 export async function linkDevice(code?: string): Promise<string> {
-  forgetPrepared();
   const secret = code ? parseCode(code) : newSecret();
   if (!secret) throw new Error("invalid code");
   const shown = formatCode(secret);
-  await clearState();
-  await saveState({ code: shown, epoch: null, since: null, gen: 0, lastSyncAt: null });
-  failures = 0;
-  waitUntil = 0;
-  saveSyncStatus(null);
-  setSyncEnabled(true);
+  await exclusively(async () => {
+    await clearState();
+    // Going back to a code that was replaced: its box is wanted again.
+    const closeCodes = (await loadToClose()).filter((c) => c !== shown);
+    await saveState({
+      code: shown,
+      epoch: null,
+      since: null,
+      gen: 0,
+      lastSyncAt: null,
+      ...(closeCodes.length ? { closeCodes } : {}),
+    });
+    await saveToClose([]);
+    failures = 0;
+    waitUntil = 0;
+    saveSyncStatus(null);
+    setSyncEnabled(true);
+  });
   // Already running here (another code before): straight away with this one.
   if (detach) void request("manual");
   return shown;
@@ -699,51 +793,118 @@ export function syncNow(): Promise<void> {
 
 /** Stops syncing here: the relay's copy and the other devices go on. */
 export async function unlinkDevice(): Promise<void> {
-  forgetPrepared();
-  setSyncPending(false);
+  await exclusively(unlinked);
+}
+
+async function unlinked(): Promise<void> {
   await clearState();
+  pending = false;
+  setSyncPending(false);
   setSyncEnabled(false);
   saveSyncStatus(null);
+  // Not waited for: no connection mustn't hold up unlinking (a failure leaves them for next time).
+  void closeLeftovers().catch(() => {});
 }
 
 /** Wipes the relay's copy and closes it: every device stops syncing. */
 export async function deleteServerCopy(): Promise<boolean> {
-  const state = await loadState();
-  const secret = state && parseCode(state.code);
-  if (secret) {
-    const keys = await deriveKeys(secret);
-    const result = await relay({ v: 1, op: "close", box: keys.box, pass: keys.pass });
-    if (!result.ok && result.error !== "closed") return false;
+  let done = false;
+  try {
+    done = await closeAndUnlink();
+  } finally {
+    // Still syncing: the exchange it cut short may have left changes to send.
+    if (!done) void request("manual");
   }
-  await unlinkDevice();
-  return true;
+  return done;
+}
+
+function closeAndUnlink(): Promise<boolean> {
+  return exclusively(async () => {
+    const state = await loadState();
+    const secret = state && parseCode(state.code);
+    if (secret) {
+      const keys = await deriveKeys(secret);
+      const close = { v: 1, op: "close", box: keys.box, pass: keys.pass } as const;
+      const result = await callRelay(SYNC_RELAY_URL, close);
+      if (!result.ok && result.error !== "closed") return false;
+    }
+    await unlinked();
+    return true;
+  });
 }
 
 /** A new code: everything goes to a new box, and the old one is closed (the other devices stop until linked again). */
 export async function changeCode(): Promise<string> {
-  forgetPrepared();
-  const state = await loadState();
   const shown = formatCode(newSecret());
-  await set("prints", new Map(), db());
-  await saveState({
-    code: shown,
-    epoch: null,
-    since: null,
-    gen: 0,
-    lastSyncAt: state?.lastSyncAt ?? null,
-    ...(state ? { closeCodes: [...(state.closeCodes ?? []), state.code] } : {}),
+  await exclusively(async () => {
+    const state = await loadState();
+    await set("prints", new Map(), db());
+    await saveState({
+      code: shown,
+      epoch: null,
+      since: null,
+      gen: 0,
+      lastSyncAt: state?.lastSyncAt ?? null,
+      ...(state ? { closeCodes: [...(state.closeCodes ?? []), state.code] } : {}),
+    });
+    saveSyncStatus(null);
+    // The exchange just before may have found the old one closed, and stopped the sync.
+    setSyncEnabled(true);
   });
-  saveSyncStatus(null);
   void request("manual");
   return shown;
 }
 
+/** How long a replacement waits for what the relay has. */
+const LOOK_FIRST = 10_000;
+
+/** What the others have sent, taken in before a replacement, so it's replaced too. Offline, it goes on without it. */
+async function lookFirst(state: SyncState): Promise<void> {
+  const keys = dictionary && (await keysFor(state.code));
+  if (!dictionary || !keys) return;
+  // Only the wait for an answer is cut: one that has come is taken in whole.
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), LOOK_FIRST);
+  try {
+    await exchange(deviceFor(dictionary), relayFor(limit.signal), keys, state);
+  } catch {
+    // What didn't come in is merged afterwards, like what isn't sent yet.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A backup in place of everything (`restore`), here and on every device
+ * with this code. No exchange meanwhile; and before a single record is
+ * touched, what this device knew of the relay is forgotten: cut halfway
+ * (the app closed, the storage full), it would otherwise pass off what
+ * is missing here as folded, and the others' copy would lose it. This
+ * way the next exchange brings back whatever wasn't replaced yet.
+ */
+export async function replaceEverywhere(restore: () => Promise<void>): Promise<void> {
+  try {
+    await exclusively(async () => {
+      const before = await loadState();
+      if (before) await lookFirst(before);
+      const state = await loadState();
+      if (state) await startOver(state);
+      await restore();
+    });
+  } catch (error) {
+    void request("manual");
+    throw error;
+  }
+}
+
 /** The person's answer for a device unsynced most of a year. */
 export async function resolveStale(choice: "merge" | "server"): Promise<void> {
-  const state = await loadState();
-  if (!state) return;
-  await saveState({ ...state, staleChoice: choice });
-  saveSyncStatus(null);
+  await exclusively(async () => {
+    const state = await loadState();
+    if (!state) return;
+    await saveState({ ...state, staleChoice: choice });
+    saveSyncStatus(null);
+  });
   void request("manual");
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { forgetDeletions, recordDeletions } from "../lib/deletions";
+import { recordDeletions, undoDeletions } from "../lib/deletions";
 import {
   clearHistory,
   HistoryStorageError,
@@ -127,7 +127,7 @@ export function useHistory(): UseHistoryResult {
 
   const restoreEntry = useCallback(
     (entry: HistoryEntry) => {
-      forgetDeletions([entry.id]);
+      undoDeletions([entry.id]);
       persist((prev) =>
         prev.some((e) => e.id === entry.id)
           ? prev
@@ -139,7 +139,11 @@ export function useHistory(): UseHistoryResult {
 
   const toggleFavorite = useCallback(
     (id: string) => {
-      persist((prev) => prev.map((e) => (e.id === id ? { ...e, favorite: !e.favorite } : e)));
+      persist((prev) =>
+        prev.map((e) =>
+          e.id === id ? { ...e, favorite: !e.favorite, favoriteUpdatedAt: Date.now() } : e,
+        ),
+      );
     },
     [persist],
   );
@@ -149,7 +153,7 @@ export function useHistory(): UseHistoryResult {
       persist((prev) =>
         prev.map((e) => {
           if (e.id !== id) return e;
-          const free = { ...e };
+          const free = { ...e, adventureUpdatedAt: Date.now() };
           delete free.adventureId;
           return adventureId ? { ...free, adventureId } : free;
         }),

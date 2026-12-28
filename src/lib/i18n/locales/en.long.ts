@@ -141,7 +141,7 @@ export const enLong: LongTexts = {
             "What you change goes three minutes after your last change (half an hour at most, if you keep playing) and, above all, when you leave the app or close the tab: it's prepared and sealed a moment after each change, so leaving only has to send it, and it arrives even if you close right away. Also when the connection comes back, if something was waiting or had failed, and when you press “Sync now”.",
             "The cloud icon at the top, beside Settings, tells you at a glance how it's going: with a ✓, up to date; with an arrow, changes to send; spinning, sending; crossed out, offline or paused; a triangle, something to look at. Tap it to see the detail here.",
             "It gathers changes and doesn't ask the server for no reason: the free service has a daily allowance we all share, and this way it stretches to many more players.",
-            "That wait leaves time for “Undo”: a deletion that has already travelled can't be undone on the other devices.",
+            "If you undo a deletion that had already travelled, what was deleted comes back on your other devices too, the next time they sync.",
             "Offline you play just the same: changes wait on the device and go out when it's back.",
             "If you change the same thing on two devices, the most recent change wins, by each device's clock. That's why it tells you when a device's clock is off.",
             "What you delete is remembered for a year, so it doesn't come back from another device. One that hasn't synced for almost a year asks you before merging.",
@@ -150,7 +150,8 @@ export const enLong: LongTexts = {
         {
           heading: "What travels and what doesn't",
           items: [
-            "Your adventures travel with their journal, pinned notes, descriptions and game table; your roll history; your tables, dice and generators; and what you delete.",
+            "Your adventures travel with their journal, star, pinned notes, descriptions and game table; your roll history; your tables, dice and generators; and what you delete.",
+            "If you restore a backup, it travels too: with “Merge” it's added to what's on all your devices, and with “Replace everything” all of them end up with what's in the backup, and anything later is deleted on all of them (it warns you first). This one changes at once and the others when they sync; if one had changes it hadn't sent, they may be added to what's in the backup. To change only one device, use “Stop syncing here” on it first.",
             "So does each device's name (you change it on the card), encrypted like the rest, to see which devices share the code and when they were last heard of.",
             "Each device's settings don't: theme, mode, language, keeping the screen on, your favorite tables, dice and oracle, the order of your adventures, which one is active, card shuffles, or anything you're halfway through writing.",
           ],

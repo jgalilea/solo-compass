@@ -1,9 +1,10 @@
 import { fixOldD66 } from "./diceNotation";
 import { fixOldOracle } from "./rolledDice";
 import { get, set } from "idb-keyval";
-import { createCollection, diffById } from "./collectionStore";
+import { createCollection, diffById, type MergeOnto } from "./collectionStore";
 import type { Dictionary } from "./i18n";
 import { makeId } from "./ids";
+import { isRealDate } from "./isoDate";
 import { compareEntries } from "./journalOrder";
 import type { JournalEntry, JournalLineKind } from "./lonelog";
 import type { OracleId } from "./oracleEngines";
@@ -26,6 +27,13 @@ export interface Adventure {
   favorite: boolean;
   status: AdventureStatus;
   /**
+   * When each was last changed (ms), for a merge: `updatedAt` moves with
+   * every entry, so it can't tell. None if never changed since they're kept.
+   */
+  nameUpdatedAt?: number;
+  statusUpdatedAt?: number;
+  favoriteUpdatedAt?: number;
+  /**
    * Pinned notes: free text kept at hand (inventory, clues, to-dos),
    * edited in place. Not a journal entry: no date, no place in the
    * log's order. Exported as the .md's front matter (lonelog.ts).
@@ -39,6 +47,11 @@ export interface Adventure {
    * it leaves no trace). In the .md, the front matter's `descriptions`.
    */
   descriptions?: Record<string, CastDescription>;
+  /**
+   * When a backup replaced them all (ms, backupReplace.ts): on a merge,
+   * any older than this is left out, also one the backup's device never saw.
+   */
+  descriptionsSince?: number;
   /**
    * The oracle this adventure is played with: the last one picked in it
    * or asked from it. None yet: the favourite, else the last used
@@ -128,9 +141,13 @@ export function normalizeAdventure(value: unknown): Adventure | null {
     return !!d && typeof d.text === "string" && isNumber(d.updatedAt);
   });
   const {
+    nameUpdatedAt,
+    statusUpdatedAt,
+    favoriteUpdatedAt,
     notes,
     notesUpdatedAt,
     descriptions: _descriptions,
+    descriptionsSince,
     oracle,
     oracleUpdatedAt,
     gameDice,
@@ -147,12 +164,19 @@ export function normalizeAdventure(value: unknown): Adventure | null {
     updatedAt: isNumber(v.updatedAt) ? v.updatedAt : createdAt,
     favorite: v.favorite === true,
     status: v.status === "archived" ? "archived" : "ongoing",
+    ...(isNumber(nameUpdatedAt) ? { nameUpdatedAt } : {}),
+    ...(isNumber(statusUpdatedAt) ? { statusUpdatedAt } : {}),
+    ...(isNumber(favoriteUpdatedAt) ? { favoriteUpdatedAt } : {}),
     ...(typeof notes === "string" ? { notes } : {}),
     ...(isNumber(notesUpdatedAt) ? { notesUpdatedAt } : {}),
+    ...(isNumber(descriptionsSince) ? { descriptionsSince } : {}),
     ...(descriptions.length ? { descriptions: Object.fromEntries(descriptions) } : {}),
     // An oracle this copy of the app doesn't know: as if none was picked.
-    ...(typeof oracle === "string" && isOracleId(oracle)
-      ? { oracle, ...(isNumber(oracleUpdatedAt) ? { oracleUpdatedAt } : {}) }
+    ...(typeof oracle === "string" && isOracleId(oracle) ? { oracle } : {}),
+    // Its date, also when the newest is having none (backupReplace.ts).
+    ...(isNumber(oracleUpdatedAt) &&
+    (oracle === undefined || (typeof oracle === "string" && isOracleId(oracle)))
+      ? { oracleUpdatedAt }
       : {}),
     ...(dicePick ? { gameDice: dicePick } : {}),
     ...(tablesPick ? { gameTables: tablesPick } : {}),
@@ -183,7 +207,10 @@ export function normalizeJournalEntry(value: unknown): JournalEntry | null {
     text: v.kind === "roll" ? fixOldOracle(fixOldD66(v.text)) : v.text,
     ...(typeof linkedRollId === "string" ? { linkedRollId } : {}),
     ...(isNumber(editedAt) ? { editedAt } : {}),
-    ...(typeof date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(date) ? { date } : {}),
+    // One no calendar has can't be shown: as good as unknown.
+    ...(typeof date === "string" && /^(\d{4}-\d{2}-\d{2})?$/.test(date)
+      ? { date: isRealDate(date) ? date : "" }
+      : {}),
   };
 }
 
@@ -233,10 +260,12 @@ export async function saveAdventureChanges(
   t: Dictionary,
   prev: Adventure[],
   next: Adventure[],
+  /** Joins each one with what's stored by then (a sync's merge). */
+  merge?: MergeOnto<Adventure>["merge"],
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {
-    await adventureStore.save(diffById(prev, next));
+    await adventureStore.save(diffById(prev, next), merge && { before: prev, merge });
     const ids = next.map((a) => a.id);
     if (ids.length !== prev.length || ids.some((id, i) => prev[i]!.id !== id))
       await set(ADVENTURE_ORDER_KEY, ids);
@@ -271,10 +300,12 @@ export async function saveJournalEntryChanges(
   t: Dictionary,
   prev: JournalEntry[],
   next: JournalEntry[],
+  /** Joins each one with what's stored by then (a sync's merge). */
+  merge?: MergeOnto<JournalEntry>["merge"],
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {
-    await entryStore.save(diffById(prev, next));
+    await entryStore.save(diffById(prev, next), merge && { before: prev, merge });
   } catch {
     throw new JournalStorageError(t.history.storageSaveError);
   }

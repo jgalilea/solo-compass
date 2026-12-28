@@ -362,7 +362,8 @@ No backend; persistence is split by access pattern, not by feature:
   anything (another tab, an import, a change made while sync was off)
   goes, with no hooks in the stores. What comes in is merged with the
   backup's merge and written as changes only (`saveMergeChanges` in
-  `backup.ts`), then announced to this tab too (`announceChange(…,
+  `backup.ts`, each record joined with what's stored by then, in the
+  same transaction), then announced to this tab too (`announceChange(…,
   "sync")`). The exchange is `syncExchange.ts` (a device and a relay
   passed in, so it's tested with two in memory); when to run it, the
   statuses and the API Settings uses are `syncEngine.ts` (its own chunk;
@@ -409,6 +410,18 @@ No backend; persistence is split by access pattern, not by feature:
   device itself (its storage, say: `unexpected`, retried with the same
   backoff, with a report to paste in the feedback form, `syncReport`,
   which leaves out the error's message since it could quote the journal).
+  What changes the code (`linkDevice`, `changeCode`, `unlinkDevice`…)
+  goes through `exclusively`: it takes the exchanges' lock and cuts the
+  one waiting for the relay, which would save the old code back. A
+  "Replace everything" restore replaces every device's data
+  (`replaceEverywhere`, `RestoreChoice` warns and offers a backup of
+  what's there): `backupReplace.ts` dates the backup so it wins every
+  merge (what it lacks is a deletion, what it brings back a restoration),
+  so a new field merged by its own date needs dating there too. A change to how records are merged raises
+  `STATE_REV` in `syncEngine.ts` (each device then gets and sends
+  everything once more, since the old version marked as received what it
+  left out), and needs a look at `outdated` in `syncData.ts` (what's sent
+  again to a device that showed an older copy; never on a tie).
   Every button in the card catches its failure and says so. A device unsynced for
   335 days asks first (deletions are kept a year: merging could bring
   some back); a clock more than 2 minutes off is pointed out (the
@@ -448,7 +461,11 @@ No backend; persistence is split by access pattern, not by feature:
   Deletions are recorded by id (`deletions.ts`, also in the backup) so a
   merge doesn't bring back what was deleted on either device: anything
   new that deletes data must call `recordDeletions` (and its undo
-  `forgetDeletions`). They're kept for a year.
+  `undoDeletions`: the deletion may have travelled already, so the undo
+  is kept, dated, and the newest of the two wins). They're kept for a
+  year. An adventure's `updatedAt` moves with every entry, so anything
+  of it that can be changed on its own (name, status, star, notes…)
+  needs its own date for the merge.
 
 ### Lonelog (`src/lib/lonelog.ts`)
 

@@ -21,9 +21,21 @@ export interface Changes<T> {
   remove: string[];
 }
 
+/**
+ * For changes worked out from a list read a while ago: each record is
+ * read again in the transaction that writes it and joined with
+ * `merge`, so an edit saved meanwhile isn't written over; one deleted
+ * meanwhile (it was in `before`, it's gone now) stays deleted.
+ */
+export interface MergeOnto<T> {
+  before: readonly T[];
+  merge: (stored: T, next: T) => T;
+}
+
 export interface Collection<T extends { id: string }> {
   load(): Promise<T[]>;
-  save(changes: Changes<T>): Promise<void>;
+  /** `onto`: joined, record by record, with what's stored by then (a sync's merge). */
+  save(changes: Changes<T>, onto?: MergeOnto<T>): Promise<void>;
   /** Everything stored becomes exactly `items` (restoring a backup). */
   replace(items: T[]): Promise<void>;
 }
@@ -71,6 +83,22 @@ export function createCollection<T extends { id: string }>({
     });
   }
 
+  function writeOnto(put: T[], remove: string[], { before, merge }: MergeOnto<T>): Promise<void> {
+    const known = new Set(before.map((x) => x.id));
+    return db()("readwrite", (s) => {
+      for (const item of put) {
+        const read = s.get(item.id);
+        read.onsuccess = () => {
+          const stored = read.result === undefined ? null : normalize(read.result);
+          if (stored) s.put(merge(stored, item), item.id);
+          else if (!known.has(item.id)) s.put(item, item.id);
+        };
+      }
+      for (const id of remove) s.delete(id);
+      return promisifyRequest(s.transaction);
+    });
+  }
+
   async function moveLegacy(): Promise<void> {
     if (!legacyKey) return;
     const old = await get<unknown>(legacyKey);
@@ -88,8 +116,10 @@ export function createCollection<T extends { id: string }>({
       const all = await db()("readonly", (s) => promisifyRequest(s.getAll()));
       return all.map(normalize).filter((x): x is T => x !== null);
     },
-    async save({ put, remove }) {
-      if (put.length || remove.length) await write(false, put, remove);
+    async save({ put, remove }, onto) {
+      if (!put.length && !remove.length) return;
+      if (onto) await writeOnto(put, remove, onto);
+      else await write(false, put, remove);
     },
     replace(items) {
       return write(true, items);

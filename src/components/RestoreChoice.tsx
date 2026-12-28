@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { useLocaleContext } from "../hooks/useLocaleContext";
-import { BackupError, restoreBackup, type RestoreMode } from "../lib/backup";
+import {
+  backupFilename,
+  BackupError,
+  buildBackup,
+  downloadBackupFile,
+  restoreBackup,
+  type RestoreMode,
+} from "../lib/backup";
+import { isSyncEnabled } from "../lib/syncStatus";
+import { IconCheck, IconDownload } from "./icons/Icons";
 
 /**
  * How to restore a backup, once it's been looked at: merging it with
@@ -23,12 +32,27 @@ export function RestoreChoice({
   // undone, and a file can come from somewhere the player didn't choose
   // (anyone can send one to the app's share target, IncomingFileDialog).
   const [confirmingReplace, setConfirmingReplace] = useState(false);
+  const [saved, setSaved] = useState(false);
+  // Then it replaces every device's: said before, with a way to keep what there is.
+  const synced = isSyncEnabled();
+
+  async function saveCurrent() {
+    try {
+      downloadBackupFile(backupFilename(), await buildBackup(t));
+      setSaved(true);
+    } catch {
+      onError(t.history.storageUnavailableError);
+    }
+  }
 
   async function confirm(mode: RestoreMode) {
     if (restoring) return;
     setRestoring(true);
     try {
-      await restoreBackup(t, text, mode);
+      if (mode === "replace" && synced) {
+        const { replaceEverywhere } = await import("../lib/syncEngine");
+        await replaceEverywhere(() => restoreBackup(t, text, mode, true));
+      } else await restoreBackup(t, text, mode);
       // Full reload on purpose: history/journal/theme/locale… are
       // spread across several React contexts that are already mounted,
       // and the simplest, most reliable way for all of them to reflect
@@ -41,14 +65,26 @@ export function RestoreChoice({
   }
 
   if (restoring)
-    return <p className="mt-4 text-sm text-gold">{t.about.importAllSuccessReloading}</p>;
+    return <p className="mt-4 text-sm text-gold">{t.about.importAllRestoring}</p>;
   if (confirmingReplace) {
     return (
       <div
         role="alert"
         className="mt-4 flex flex-col gap-3 rounded-xl border border-no/60 px-4 py-3"
       >
-        <p className="text-sm text-parchment">{t.about.restoreReplaceConfirm}</p>
+        <p className="text-sm text-parchment">
+          {synced ? t.about.restoreReplaceSynced : t.about.restoreReplaceConfirm}
+        </p>
+        {synced && (
+          <button
+            type="button"
+            onClick={() => void saveCurrent()}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-gold/50 px-3 py-2.5 text-sm font-medium text-gold transition hover:bg-gold/10"
+          >
+            {saved ? <IconCheck size={16} /> : <IconDownload size={16} />}
+            {saved ? t.about.restoreReplaceSaved : t.about.restoreReplaceSaveFirst}
+          </button>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           <button
             type="button"
@@ -63,7 +99,7 @@ export function RestoreChoice({
             onClick={() => void confirm("replace")}
             className="rounded-full bg-no/90 px-4 py-2 text-sm font-medium text-ink-950 transition hover:bg-no"
           >
-            {t.about.restoreReplaceConfirmButton}
+            {synced ? t.about.restoreReplaceSyncedButton : t.about.restoreReplaceConfirmButton}
           </button>
         </div>
       </div>
@@ -88,7 +124,7 @@ export function RestoreChoice({
       >
         <span className="block text-sm font-semibold text-no">{t.about.restoreReplaceLabel}</span>
         <span className="mt-0.5 block text-xs text-parchment-dim">
-          {t.about.restoreReplaceDescription}
+          {synced ? t.about.restoreReplaceSyncedDescription : t.about.restoreReplaceDescription}
         </span>
       </button>
       <button

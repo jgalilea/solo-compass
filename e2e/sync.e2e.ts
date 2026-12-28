@@ -442,6 +442,78 @@ test("syncing while playing keeps both devices' data whole and the same", async 
   expect(otherErrors).toEqual([]);
 });
 
+test("restoring a backup in place of everything warns, and changes every device", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const relay = fakeRelay();
+  await relay.attach(page.context());
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const errors = watchErrors(page);
+  await newAdventure(page, "La torre");
+  let card = await openSettings(page);
+  await card.getByRole("button", { name: "Activar en este dispositivo" }).click();
+  const code = (await card.locator(".font-mono").first().textContent())!.trim();
+  await card.getByRole("button", { name: "Hecho, ya lo he guardado" }).click();
+  await expect(card.getByText(/^Sincronizado/)).toBeVisible();
+  await closeSettings(page);
+
+  const computer = await browser.newContext({ ...testInfo.project.use, locale: "es-ES" });
+  await relay.attach(computer);
+  const other = await computer.newPage();
+  const otherErrors = watchErrors(other);
+  card = await openSettings(other);
+  await card.getByRole("button", { name: "Ya tengo un código" }).click();
+  await card.getByLabel("Código de sincronización").fill(code);
+  await card.getByRole("button", { name: "Vincular" }).click();
+  await expect(card.getByText(/^Sincronizado/)).toBeVisible();
+  await closeSettings(other);
+  await other.goto("./#/diario");
+  await expect(other.getByText("La torre").first()).toBeVisible();
+
+  // Its roll already says its die: given it on opening (historyDice.ts), there'd be a change to send.
+  const backup = smallBackup();
+  backup.history = backup.history.map((roll) => ({ ...roll, dice: "d3" }));
+  await openSettings(page);
+  await page.locator('input[type=file][accept*="json"]').setInputFiles({
+    name: "copia.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(backup)),
+  });
+  await page.getByRole("button", { name: /Sustituir todo/ }).click();
+  const warning = page.getByRole("alert").filter({ hasText: "¿Seguro?" });
+  await expect(warning.getByText(/tus otros dispositivos sincronizados/)).toBeVisible();
+  await expect(warning.getByText(/se borra en todos/)).toBeVisible();
+  // What there is now can be kept first.
+  const download = page.waitForEvent("download");
+  await warning.getByRole("button", { name: "Guardar antes lo de ahora" }).click();
+  const kept = JSON.parse(readFileSync(await (await download).path(), "utf8"));
+  expect(kept.journal.adventures.map((a: { name: string }) => a.name)).toEqual(["La torre"]);
+  await expect(warning.getByRole("button", { name: "Guardado" })).toBeVisible();
+  await expectAccessible(page, "replace warning", "[role=alert]:has(button)");
+  // It reloads with the backup in place (wait for it: navigating meanwhile would cut it short).
+  const reloaded = page.waitForEvent("framenavigated");
+  await warning.getByRole("button", { name: "Sí, sustituirlo en todos" }).click();
+  await reloaded;
+  await page.waitForLoadState("load");
+  await expect(page.getByRole("button", { name: /^Ajustes/ })).toBeVisible();
+
+  // Without asking: it goes out on opening again.
+  await expect(glance(page)).toHaveAttribute("data-sync-glance", "ok");
+  await syncNow(other);
+  for (const device of [page, other]) {
+    await device.goto("./#/diario");
+    await expect(device.getByText("La cripta").first()).toBeVisible();
+    await expect(device.getByText("La torre")).toHaveCount(0);
+  }
+  await syncNow(page);
+  await syncNow(other);
+  expect(await syncedData(other)).toEqual(await syncedData(page));
+  await computer.close();
+  expect(errors).toEqual([]);
+  expect(otherErrors).toEqual([]);
+});
+
 test("something failing on the device is said, with a report, and passes", async ({ page }) => {
   const relay = fakeRelay();
   await relay.attach(page.context());

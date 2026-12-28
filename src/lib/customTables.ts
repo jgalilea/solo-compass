@@ -14,7 +14,7 @@
  * or exports a table needs it, not the first screen.
  */
 
-import { createCollection, diffById } from "./collectionStore";
+import { createCollection, diffById, type MergeOnto } from "./collectionStore";
 import type { Dictionary } from "./i18n";
 import { makeId } from "./ids";
 import {
@@ -115,10 +115,12 @@ export async function saveCustomTableChanges(
   t: Dictionary,
   prev: CustomTable[],
   next: CustomTable[],
+  /** Joins each one with what's stored by then (a sync's merge). */
+  merge?: MergeOnto<CustomTable>["merge"],
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {
-    await tableStore.save(diffById(prev, next));
+    await tableStore.save(diffById(prev, next), merge && { before: prev, merge });
   } catch {
     throw new CustomTablesStorageError(t.history.storageSaveError);
   }

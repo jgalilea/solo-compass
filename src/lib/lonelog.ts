@@ -33,7 +33,7 @@ import { interpolate, type Dictionary } from "./i18n";
 import type { CastDescription } from "./journal";
 import { escapeInner, SCENE_ID, splitCompact, unescapeInner } from "./lonelogCompact";
 import { buildCast, castKey, endsInsideTag, formatTag, purseKey, splitTags } from "./lonelogTags";
-import { isoDate } from "./isoDate";
+import { isoDate, isRealDate } from "./isoDate";
 import { fixOldOracle } from "./rolledDice";
 import { fromRollLine, toRollLine } from "./rollLine";
 
@@ -82,7 +82,10 @@ const PREFIX: Record<Exclude<JournalLineKind, "note" | "session" | "scene">, str
 /** Someone else's action, "(Jonah) Keeps watch", written "@(Jonah) …". */
 const ACTOR = /^\([^()\n]+\)/;
 
-const NEEDS_ESCAPE = /^(@|\?|d:|tbl:|gen:|->|=>|===|#|>|\\)/;
+/** "```" or "~~~", with or without a language. */
+const CODE_FENCE = /^(```|~~~)/;
+
+const NEEDS_ESCAPE = /^(@|\?|d:|tbl:|gen:|->|=>|===|#|>|\\|```|~~~)/;
 
 /** What opens an entry of its own, even on an indented line. */
 const STARTS_ENTRY = /^(@|\?|d:|tbl:|gen:|->|=>|===)/;
@@ -107,7 +110,8 @@ const EXCERPT_CLOSE = /^---\\$/;
  * the same paragraph, and on import the indent says they belong to the
  * previous entry. One that starts with a symbol is escaped with "\\"
  * too: Lonelog's indentation is only visual (§2.3), so on import an
- * indented "d:" or "=>" is an entry of its own. Blank lines in between
+ * indented "d:" or "=>" is an entry of its own (and a code fence is
+ * skipped). Blank lines in between
  * are kept.
  */
 export function formatLine(entry: Pick<JournalEntry, "kind" | "text">): string {
@@ -133,7 +137,7 @@ export function formatLine(entry: Pick<JournalEntry, "kind" | "text">): string {
           : escapeInner(`${PREFIX[entry.kind]}${first}`);
   const continuation = (line: string) =>
     line.trim()
-      ? `  ${STARTS_ENTRY.test(line.trimStart()) || line.trimStart().startsWith("\\") ? "\\" : ""}${line.trimStart()}`
+      ? `  ${STARTS_ENTRY.test(line.trimStart()) || CODE_FENCE.test(line.trimStart()) || line.trimStart().startsWith("\\") ? "\\" : ""}${line.trimStart()}`
       : "";
   return [head, ...rest.map(continuation)].join("\n");
 }
@@ -281,7 +285,11 @@ export function formatFrontMatter(notes: string, descriptions = "", header: stri
   return fields.length ? `---\n${fields.join("\n")}\n---\n\n` : "";
 }
 
-/** `name: |` and the text below it, indented; nothing if it's empty. */
+/**
+ * `name: |` and the text below it, indented; nothing if it's empty. The
+ * first line's indentation is what a reader takes off every line, so one
+ * that opens with a space says how much is ours ("|2").
+ */
 function yamlBlock(name: string, value: string): string {
   const text = value.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
   if (!text.trim()) return "";
@@ -289,7 +297,7 @@ function yamlBlock(name: string, value: string): string {
     .split("\n")
     .map((line) => (line.trim() ? `  ${line}` : ""))
     .join("\n");
-  return `${name}: |\n${body}`;
+  return `${name}: |${/^\n*[ \t]/.test(text) ? "2" : ""}\n${body}`;
 }
 
 const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -396,7 +404,7 @@ function readFrontMatterField(text: string, name: string): string {
   if (start < 0) return "";
   const value = lines[start]!.replace(field, "");
 
-  const block = value.match(/^([|>])[+-]?\s*$/);
+  const block = value.match(/^([|>])[+-]?([1-9])?[+-]?\s*$/);
   if (!block) {
     const single = value.trim();
     if (single.startsWith('"') && single.endsWith('"') && single.length > 1) {
@@ -413,9 +421,9 @@ function readFrontMatterField(text: string, name: string): string {
   }
 
   // The block is every following line that's blank or indented, with
-  // the first line's indentation taken off.
+  // its indentation taken off: the one the header says, or the first line's.
   const content: string[] = [];
-  let indent = -1;
+  let indent = block[2] ? Number(block[2]) : -1;
   for (const line of lines.slice(start + 1)) {
     if (!line.trim()) {
       content.push("");
@@ -436,8 +444,6 @@ const ROLL_PREFIX = /^d:\s?/;
 const OWN_ROLL_LINE = /^(tbl:|gen:|->)/;
 /** "=== Campaign Log: Title ===": the analog campaign header (§5.1), not a session. */
 const CAMPAIGN_LOG_LINE = /^===\s*Campaign Log:\s*(.+?)\s*===$/i;
-/** "```" or "~~~", with or without a language. */
-const CODE_FENCE = /^(```|~~~)/;
 /** An indented line continues the previous entry (see formatLine). */
 const CONTINUATION_LINE = /^[ \t]+\S/;
 const ACTION_PREFIX = /^@\s?/;
@@ -585,7 +591,8 @@ export function parseMarkdownToEntries(
     // The line right below a session can be its date.
     const dateMatch =
       previous?.kind === "session" && !previous.date ? line.match(SESSION_DATE_LINE) : null;
-    if (dateMatch && previous) {
+    // A day no calendar has ("2025-13-45") is only text.
+    if (dateMatch && previous && isRealDate(dateMatch[1]!)) {
       previous.date = dateMatch[1]!;
       if (dateMatch[2]) push("note", dateMatch[2]);
       continue;

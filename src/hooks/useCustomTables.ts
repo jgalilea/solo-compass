@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { forgetDeletions, recordDeletions } from "../lib/deletions";
+import { recordDeletions, undoDeletions } from "../lib/deletions";
 import {
   createCustomTable,
   CustomTablesStorageError,
@@ -132,11 +132,11 @@ export function useCustomTables() {
   /** Puts a deleted table (Undo) back where it was. */
   const restoreTable = useCallback(
     (table: CustomTable, index: number) => {
-      forgetDeletions([table.id]);
+      undoDeletions([table.id]);
       update((prev) => {
         if (prev.some((x) => x.id === table.id)) return prev;
         const next = [...prev];
-        next.splice(Math.min(index, next.length), 0, table);
+        next.splice(Math.min(index, next.length), 0, { ...table, updatedAt: Date.now() });
         return next;
       });
     },

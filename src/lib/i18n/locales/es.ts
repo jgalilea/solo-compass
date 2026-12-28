@@ -342,7 +342,7 @@ export const es: Dictionary = {
     importAllButton: "Restaurar copia",
     importAllError:
       "No se pudo leer el archivo. ¿Es una copia de seguridad de Solo Compass válida?",
-    importAllSuccessReloading: "Copia restaurada. Recargando…",
+    importAllRestoring: "Restaurando la copia… No cierres la app.",
     shareAllButton: "Enviar",
     shareAllTitle: "Copia de Solo Compass",
     restoreChoiceTitle: "¿Qué hago con esta copia?",
@@ -355,6 +355,13 @@ export const es: Dictionary = {
       "Borra el historial, el diario, las tablas y los ajustes de este dispositivo y deja exactamente los de la copia. No se puede deshacer.",
     restoreReplaceConfirm:
       "¿Seguro? Se borra el historial, el diario, las tablas y los ajustes de este dispositivo y queda solo lo de la copia. No se puede deshacer.",
+    restoreReplaceSyncedDescription:
+      "Deja este y tus otros dispositivos sincronizados solo con lo de la copia. No se puede deshacer.",
+    restoreReplaceSynced:
+      "¿Seguro? También se sustituirá lo de tus otros dispositivos sincronizados. Lo posterior a la copia se borra en todos y no se puede deshacer. Aquí cambian también los ajustes.",
+    restoreReplaceSyncedButton: "Sí, sustituirlo en todos",
+    restoreReplaceSaveFirst: "Guardar antes lo de ahora",
+    restoreReplaceSaved: "Guardado",
     restoreReplaceConfirmButton: "Sí, sustituirlo todo",
     restoreReplaceBack: "Mejor no",
   },

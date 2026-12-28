@@ -150,7 +150,7 @@ export class SyncBox extends DurableObject<Env> {
     return result;
   }
 
-  /** A year without use (or a year after closing): the box goes. */
+  /** Half a year without use (or a year after closing): the box goes (EXPIRE_AFTER, CLOSED_KEPT). */
   override async alarm(): Promise<void> {
     await this.ctx.storage.deleteAll();
     this.store.init();

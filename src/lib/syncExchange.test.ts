@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleBox } from "../../relay/src/box";
 import { MemoryBoxStore } from "../../relay/src/memoryStore";
+import { normalizeMergeData } from "./backup";
 import type { MergeData } from "./backupMerge";
+import { replacementFor } from "./backupReplace";
 import type { Adventure } from "./journal";
 import type { JournalEntry } from "./lonelog";
 import { formatCode, newSecret, parseCode } from "./syncCode";
@@ -10,6 +12,7 @@ import { emptyData, type Prints } from "./syncData";
 import type { SyncedDevice } from "./syncDevices";
 import {
   exchange,
+  MAX_PART_BYTES,
   prepareChange,
   RECORDS_PER_PART,
   STALE_AFTER,
@@ -49,12 +52,15 @@ let boxes: Map<string, MemoryBoxStore>;
 let requests: number;
 /** The biggest request body seen. */
 let biggest: number;
+/** The biggest change among them (a snapshot can be bigger: the relay keeps it in parts). */
+let biggestChange: number;
 /** The relay's clock: a few seconds per request, so a test doesn't hit the per-minute limit. */
 let clock: number;
 beforeEach(() => {
   boxes = new Map();
   requests = 0;
   biggest = 0;
+  biggestChange = 0;
   clock = Date.now();
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     requests++;
@@ -62,6 +68,7 @@ beforeEach(() => {
     const { header, payload } = decodeFrame(init.body as Uint8Array);
     const parsed = parseSyncRequest(header, payload.length);
     if (!parsed) return new Response("bad", { status: 400 });
+    if (parsed.op === "sync") biggestChange = Math.max(biggestChange, payload.length);
     const { pass, ...rest } = parsed;
     const store = boxes.get(parsed.box) ?? new MemoryBoxStore();
     boxes.set(parsed.box, store);
@@ -359,6 +366,313 @@ describe("sync exchange", () => {
     }
   });
 
+  it("an undone deletion brings it back everywhere, also after it travelled", async () => {
+    const code = formatCode(newSecret());
+    const a = new Device(code, {
+      adventures: [adventure("a1")],
+      entries: [entry("e1", "a1", "Primera")],
+    });
+    const b = new Device(code);
+    await settle(a, b);
+    const kept = a.data.entries;
+    // Deleted, and sent on leaving with the page gone before the answer.
+    a.data.entries = [];
+    a.data.deleted = [{ id: "e1", at: Date.now() - 1000 }];
+    const ready = (await prepareChange(a.device, a.keys, a.state, 60 * 1024))!;
+    await relay(ready.request, ready.op);
+    await b.sync();
+    expect(b.ids("entries")).toEqual([]);
+    // Back in the app, "Undo".
+    a.data.entries = kept;
+    a.data.deleted = [{ id: "e1", restoredAt: Date.now() }];
+    await settle(a, b);
+    for (const d of [a, b]) expect(d.ids("entries")).toEqual(["e1"]);
+    const c = new Device(code);
+    await c.sync();
+    expect(c.ids("entries")).toEqual(["e1"]);
+  });
+
+  it("an edit made while another device deletes and undoes ends the same on both", async () => {
+    const code = formatCode(newSecret());
+    const original = entry("e1", "a1", "Primera");
+    const a = new Device(code, { adventures: [adventure("a1")], entries: [original] });
+    const b = new Device(code);
+    await settle(a, b);
+    b.data.entries = [];
+    b.data.deleted = [{ id: "e1", at: Date.now() - 1000 }];
+    await b.sync();
+    a.data.entries = [{ ...original, text: "Editada", editedAt: 99 }];
+    b.data.entries = [original];
+    b.data.deleted = [{ id: "e1", restoredAt: Date.now() }];
+    await settle(a, b);
+    for (const d of [a, b]) expect(d.data.entries.map((e) => e.text)).toEqual(["Editada"]);
+    // And then it's quiet.
+    const box = [...boxes.values()][0]!;
+    const latest = box.lastChange();
+    await settle(a, b);
+    expect(box.lastChange()).toBe(latest);
+  });
+
+  it("sends an undo and a name again to a device that shows it left them out", async () => {
+    const code = formatCode(newSecret());
+    const a = new Device(code, {
+      adventures: [adventure("a1", { name: "Nueva", nameUpdatedAt: 50, updatedAt: 50 })],
+      entries: [entry("e1", "a1", "Deshecha")],
+      deleted: [{ id: "e1", restoredAt: Date.now() }],
+    });
+    await a.sync();
+    // The relay's copy folded by an app from before: neither is in it.
+    const box = [...boxes.values()][0]!;
+    const upto = box.lastChange()!;
+    box.deleteChangesUpTo(upto);
+    box.setMeta({ ...box.meta()!, upto });
+    // That device, updated: it starts over with what it had.
+    const b = new Device(code, {
+      adventures: [adventure("a1", { name: "Vieja", updatedAt: 99 })],
+      deleted: [{ id: "e1", at: Date.now() - 1000 }],
+    });
+    await settle(b, a);
+    for (const d of [a, b]) {
+      expect(d.data.adventures[0]!.name).toBe("Nueva");
+      expect(d.ids("entries")).toEqual(["e1"]);
+    }
+    const latest = box.lastChange();
+    await settle(a, b);
+    expect(box.lastChange()).toBe(latest);
+  });
+
+  it("doesn't go back and forth over a tie", async () => {
+    const code = formatCode(newSecret());
+    const a = new Device(code, { adventures: [adventure("a1", { name: "Una" })] });
+    const b = new Device(code, { adventures: [adventure("a1", { name: "Otra" })] });
+    await settle(a, b);
+    const box = [...boxes.values()][0]!;
+    const latest = box.lastChange();
+    await settle(a, b);
+    expect(box.lastChange()).toBe(latest);
+  });
+
+  it("a backup in place of everything replaces every device's data", async () => {
+    const code = formatCode(newSecret());
+    const table = (name: string, updatedAt: number) => ({
+      id: "t1",
+      name,
+      description: "",
+      dice: "d6" as const,
+      entries: [],
+      createdAt: 1,
+      updatedAt,
+    });
+    const roll = (extra: object) =>
+      ({
+        kind: "dados",
+        id: "r1",
+        timestamp: 5,
+        text: "d6 -> 3",
+        favorite: false,
+        ...extra,
+      }) as HistoryEntry;
+    // The other device's clock is ahead: its dates are past this one's now.
+    const ahead = Date.now() + 60_000;
+    const backup: MergeData = {
+      ...emptyData(),
+      adventures: [adventure("same"), adventure("a1", { name: "Antes", notes: "viejas" })],
+      entries: [entry("e1", "a1", "Antes"), entry("back", "a1", "Borrada después")],
+      customTables: [table("Antes", 1)],
+      history: [roll({})],
+    };
+    const a = new Device(code, {
+      adventures: [
+        adventure("same"),
+        adventure("later"),
+        adventure("a1", {
+          name: "Después",
+          nameUpdatedAt: ahead,
+          updatedAt: ahead,
+          status: "archived",
+          statusUpdatedAt: ahead,
+          notes: "nuevas",
+          notesUpdatedAt: ahead,
+          oracle: "loner",
+          oracleUpdatedAt: ahead,
+          gameDice: { ids: ["d20"], updatedAt: ahead },
+          descriptions: { "npc:odile": { text: "Posadera", updatedAt: ahead } },
+        }),
+      ],
+      entries: [
+        entry("e1", "a1", "Después", { editedAt: ahead }),
+        entry("e2", "a1", "Escrita después"),
+        entry("e3", "later", "En otra"),
+      ],
+      customTables: [table("Después", ahead)],
+      history: [roll({ favorite: true, favoriteUpdatedAt: ahead, adventureId: "later" })],
+      deleted: [{ id: "back", at: ahead }],
+    });
+    const b = new Device(code);
+    await settle(a, b);
+    expect(b.ids("adventures")).toEqual(["a1", "later", "same"]);
+    // Not sent yet when the backup is restored: it's added to it.
+    b.data.entries.push(entry("unsent", "a1", "Sin conexión"));
+
+    a.data = replacementFor(a.data, backup);
+    a.prints = new Map();
+    a.state = { ...a.state, epoch: null, since: null, gen: 0 };
+    await settle(a, b);
+    const c = new Device(code);
+    await settle(c);
+    for (const d of [a, b, c]) {
+      const data = normalizeMergeData(d.data);
+      expect(d.ids("adventures")).toEqual(["a1", "same"]);
+      expect(d.ids("entries")).toEqual(["back", "e1", "unsent"]);
+      expect(data.entries.find((e) => e.id === "e1")!.text).toBe("Antes");
+      const a1 = data.adventures.find((x) => x.id === "a1")!;
+      expect(a1).toMatchObject({ name: "Antes", status: "ongoing", notes: "viejas" });
+      expect(a1.oracle).toBeUndefined();
+      expect(a1.gameDice?.ids).toBeNull();
+      expect(a1.descriptions?.["npc:odile"]).toBeUndefined();
+      expect(data.customTables[0]!.name).toBe("Antes");
+      expect(data.history[0]!.favorite).toBe(false);
+      expect(data.history[0]!.adventureId).toBeUndefined();
+    }
+    const box = [...boxes.values()][0]!;
+    const latest = box.lastChange();
+    await settle(a, b);
+    expect(box.lastChange()).toBe(latest);
+  });
+
+  it("devices end the same whatever they do, a replacement in between too", async () => {
+    let time = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => (time += 7));
+    try {
+      for (let seed = 1; seed <= 150; seed++) {
+        let state = seed * 7919;
+        const random = (n: number) => {
+          state = (state * 1103515245 + 12345) % 2 ** 31;
+          return Math.floor((state / 2 ** 31) * n);
+        };
+        const code = formatCode(newSecret());
+        const devices = [new Device(code), new Device(code), new Device(code)];
+        const undo = new Map<Device, JournalEntry>();
+        let next = 0;
+        let backup: MergeData | null = null;
+        const act = (d: Device) => {
+          const { data } = d;
+          const a = data.adventures[random(data.adventures.length)];
+          const e = data.entries[random(data.entries.length)];
+          const now = Date.now();
+          switch (random(9)) {
+            case 0:
+              data.adventures.push(adventure(`a${next++}`, { createdAt: now, updatedAt: now }));
+              break;
+            case 1:
+              if (a) Object.assign(a, { name: `n${next++}`, nameUpdatedAt: now, updatedAt: now });
+              break;
+            case 2:
+              if (a)
+                a.descriptions = {
+                  ...a.descriptions,
+                  [`k${random(3)}`]: { text: `d${next++}`, updatedAt: now },
+                };
+              break;
+            case 3:
+              if (e) Object.assign(e, { text: `t${next++}`, editedAt: now });
+              break;
+            case 4: {
+              if (!e) break;
+              undo.set(d, e);
+              data.entries = data.entries.filter((x) => x !== e);
+              data.deleted = [...data.deleted.filter((x) => x.id !== e.id), { id: e.id, at: now }];
+              break;
+            }
+            case 5: {
+              const back = undo.get(d);
+              undo.delete(d);
+              if (!back || data.entries.some((x) => x.id === back.id)) break;
+              if (!data.adventures.some((x) => x.id === back.adventureId)) break;
+              data.entries.push({ ...back, editedAt: now });
+              data.deleted = data.deleted.filter((x) => x.id !== back.id);
+              data.deleted.push({ id: back.id, restoredAt: now });
+              break;
+            }
+            case 6: {
+              if (!a || random(3)) break;
+              const ids = [
+                a.id,
+                ...data.entries.filter((x) => x.adventureId === a.id).map((x) => x.id),
+              ];
+              data.adventures = data.adventures.filter((x) => x !== a);
+              data.entries = data.entries.filter((x) => x.adventureId !== a.id);
+              data.deleted = data.deleted.filter((x) => !ids.includes(x.id));
+              data.deleted.push(...ids.map((id) => ({ id, at: now })));
+              break;
+            }
+            default:
+              if (a) {
+                data.entries.push(entry(`e${next}`, a.id, `t${next++}`, { timestamp: now }));
+                a.updatedAt = now;
+              }
+          }
+        };
+        const content = (d: Device) => {
+          const data = normalizeMergeData(structuredClone(d.data));
+          return {
+            adventures: data.adventures
+              .map((x) => [x.id, x.name, x.descriptions ?? {}])
+              .sort((x, y) => (x[0]! < y[0]! ? -1 : 1)),
+            entries: data.entries
+              .map((x) => [x.id, x.text])
+              .sort((x, y) => (x[0]! < y[0]! ? -1 : 1)),
+          };
+        };
+        const play = async () => {
+          for (let step = 0; step < 25; step++) {
+            const d = devices[random(3)]!;
+            if (random(4)) act(d);
+            else await d.sync();
+            if (step === 8) backup = structuredClone(devices[0]!.data);
+          }
+        };
+        await play();
+        // Everything sent, though not all of it received by the first one.
+        for (const d of devices.toReversed()) await d.sync();
+        const [first] = devices as [Device];
+        await first.sync();
+        first.data = replacementFor(first.data, structuredClone(backup!));
+        first.prints = new Map();
+        first.state = { ...first.state, epoch: null, since: null, gen: 0 };
+        await settle(...devices);
+        await settle(...devices);
+        const wanted = new Device(code, structuredClone(backup!));
+        const late = new Device(code);
+        await settle(late);
+        const shown = (d: Device) => {
+          const { adventures, entries } = content(d);
+          return {
+            adventures: adventures.map(([id, name, descriptions]) => [
+              id,
+              name,
+              Object.fromEntries(
+                Object.entries(descriptions as Record<string, { text: string }>).map(([k, v]) => [
+                  k,
+                  v.text,
+                ]),
+              ),
+            ]),
+            entries,
+          };
+        };
+        for (const d of [...devices, late])
+          expect(shown(d), `seed ${seed}, replaced`).toEqual(shown(wanted));
+        await play();
+        await settle(...devices);
+        await settle(...devices);
+        for (const d of devices) expect(content(d), `seed ${seed}, after`).toEqual(content(first));
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 60_000);
+
   it("folds many changes into a snapshot that a new device starts from", async () => {
     const code = formatCode(newSecret());
     const a = new Device(code, { adventures: [adventure("a1")] });
@@ -392,6 +706,23 @@ describe("sync exchange", () => {
     const b = new Device(code);
     await b.sync();
     expect(b.ids("entries")).toHaveLength(count);
+  });
+
+  it("splits a part whose sealed bytes don't fit in the relay's row", async () => {
+    const code = formatCode(newSecret());
+    // Text that barely compresses: 60 entries of 64 kB.
+    const noise = () =>
+      btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(48 * 1024))));
+    const a = new Device(code, {
+      adventures: [adventure("a1")],
+      entries: Array.from({ length: 60 }, (_, i) => entry(`e${i}`, "a1", noise())),
+    });
+    expect((await a.sync()).kind).toBe("ok");
+    expect(requests).toBeGreaterThan(1);
+    expect(biggestChange).toBeLessThanOrEqual(MAX_PART_BYTES);
+    const b = new Device(code);
+    await b.sync();
+    expect(b.ids("entries")).toEqual(a.ids("entries"));
   });
 
   it("starts over with a box made again (it expired)", async () => {
@@ -431,6 +762,23 @@ describe("sync exchange", () => {
     expect((await b.sync()).kind).toBe("ok");
     expect(b.ids("entries")).toEqual(["new"]);
     expect(b.state.staleChoice).toBeUndefined();
+  });
+
+  it("doesn't empty a device that chose the server's copy when there's none left", async () => {
+    const code = formatCode(newSecret());
+    const a = new Device(code, {
+      adventures: [adventure("a1")],
+      entries: [entry("e1", "a1", "Lo único que queda")],
+    });
+    await a.sync();
+    for (const box of boxes.values()) box.wipe();
+    a.state = { ...a.state, staleChoice: "server" };
+    expect((await a.sync()).kind).toBe("ok");
+    expect(a.ids("entries")).toEqual(["e1"]);
+    expect(a.state.staleChoice).toBeUndefined();
+    const b = new Device(code);
+    await b.sync();
+    expect(b.ids("entries")).toEqual(["e1"]);
   });
 
   it("stops before merging what a newer app wrote", async () => {

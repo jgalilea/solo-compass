@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { forgetDeletions, recordDeletions } from "../lib/deletions";
+import { recordDeletions, undoDeletions } from "../lib/deletions";
 import {
   createGenerator,
   GeneratorsStorageError,
@@ -132,8 +132,12 @@ export function useGenerators() {
   /** Puts a deleted generator (Undo) back. */
   const restoreGenerator = useCallback(
     (generator: Generator) => {
-      forgetDeletions([generator.id]);
-      update((prev) => (prev.some((x) => x.id === generator.id) ? prev : [...prev, generator]));
+      undoDeletions([generator.id]);
+      update((prev) =>
+        prev.some((x) => x.id === generator.id)
+          ? prev
+          : [...prev, { ...generator, updatedAt: Date.now() }],
+      );
     },
     [update],
   );

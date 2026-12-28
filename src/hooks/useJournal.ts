@@ -15,7 +15,7 @@ import { isoDate } from "../lib/isoDate";
 import type { OracleId } from "../lib/oracleEngines";
 import type { JournalEntry, JournalLineKind, LonelogImport } from "../lib/lonelog";
 import { loadActiveAdventureId, saveActiveAdventureId } from "../lib/activeAdventure";
-import { forgetDeletions, recordDeletions } from "../lib/deletions";
+import { recordDeletions, undoDeletions } from "../lib/deletions";
 import { appendEntry, insertEntryAfter, moveEntryIn } from "../lib/journalOrder";
 import { announceChange, onExternalChange } from "../lib/sync";
 import { useLocaleContext } from "./useLocaleContext";
@@ -177,7 +177,9 @@ export function useJournal(): UseJournalResult {
       if (id) {
         updateAdventures((prev) =>
           prev.map((a) =>
-            a.id === id && a.status === "archived" ? { ...a, status: "ongoing" } : a,
+            a.id === id && a.status === "archived"
+              ? { ...a, status: "ongoing", statusUpdatedAt: Date.now() }
+              : a,
           ),
         );
       }
@@ -197,7 +199,11 @@ export function useJournal(): UseJournalResult {
   const renameAdventure = useCallback(
     (id: string, name: string) => {
       updateAdventures((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, name: name.trim(), updatedAt: Date.now() } : a)),
+        prev.map((a) =>
+          a.id === id
+            ? { ...a, name: name.trim(), nameUpdatedAt: Date.now(), updatedAt: Date.now() }
+            : a,
+        ),
       );
     },
     [updateAdventures],
@@ -220,7 +226,9 @@ export function useJournal(): UseJournalResult {
   const toggleAdventureFavorite = useCallback(
     (id: string) => {
       updateAdventures((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, favorite: !a.favorite } : a)),
+        prev.map((a) =>
+          a.id === id ? { ...a, favorite: !a.favorite, favoriteUpdatedAt: Date.now() } : a,
+        ),
       );
     },
     [updateAdventures],
@@ -246,7 +254,9 @@ export function useJournal(): UseJournalResult {
   const setAdventureStatus = useCallback(
     (id: string, status: AdventureStatus) => {
       updateAdventures((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, status, updatedAt: Date.now() } : a)),
+        prev.map((a) =>
+          a.id === id ? { ...a, status, statusUpdatedAt: Date.now(), updatedAt: Date.now() } : a,
+        ),
       );
       if (status === "archived" && activeAdventureId === id) {
         setActiveAdventureId(null);
@@ -362,8 +372,13 @@ export function useJournal(): UseJournalResult {
 
   const restoreEntry = useCallback(
     (entry: JournalEntry) => {
-      forgetDeletions([entry.id]);
-      updateEntries((prev) => (prev.some((e) => e.id === entry.id) ? prev : [...prev, entry]));
+      undoDeletions([entry.id]);
+      updateEntries((prev) =>
+        prev.some((e) => e.id === entry.id)
+          ? prev
+          : // Dated: it's this one that comes back, not an edit from before on another device.
+            [...prev, { ...entry, editedAt: Date.now() }],
+      );
     },
     [updateEntries],
   );

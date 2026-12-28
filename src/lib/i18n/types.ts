@@ -359,7 +359,7 @@ export interface Dictionary {
     noBackupYet: string;
     importAllButton: string;
     importAllError: string;
-    importAllSuccessReloading: string;
+    importAllRestoring: string;
     shareAllButton: string;
     shareAllTitle: string;
     restoreChoiceTitle: string;
@@ -370,6 +370,12 @@ export interface Dictionary {
     restoreReplaceDescription: string;
     /** "Replace everything" asks again: it can't be undone. */
     restoreReplaceConfirm: string;
+    /** On a device that syncs, instead: it replaces every device's. Short: the details are in the sync's help. */
+    restoreReplaceSyncedDescription: string;
+    restoreReplaceSynced: string;
+    restoreReplaceSyncedButton: string;
+    restoreReplaceSaveFirst: string;
+    restoreReplaceSaved: string;
     restoreReplaceConfirmButton: string;
     restoreReplaceBack: string;
   };

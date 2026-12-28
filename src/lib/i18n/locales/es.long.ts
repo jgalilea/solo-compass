@@ -142,7 +142,7 @@ export const esLong: LongTexts = {
             "Lo que cambias sale tres minutos después de tu último cambio (media hora como mucho, si sigues jugando) y, sobre todo, al salir de la app o cerrar la pestaña: queda preparado y cifrado un momento después de cada cambio, así que al irte solo hay que enviarlo y llega aunque cierres en el acto. También al recuperar la conexión, si algo esperaba o había fallado, y cuando pulsas «Sincronizar ahora».",
             "El icono de la nube, arriba junto a Ajustes, dice de un vistazo cómo va: con ✓, al día; con una flecha, cambios por enviar; girando, enviando; tachada, sin conexión o en pausa; un triángulo, algo que mirar. Tócalo para ver el detalle aquí.",
             "Junta los cambios y no pregunta al servidor sin motivo: el servicio gratuito tiene un cupo diario que compartimos todos, y así alcanza para muchos más.",
-            "Esa espera deja tiempo para «Deshacer»: un borrado que ya ha viajado no se deshace en los otros dispositivos.",
+            "Si deshaces un borrado que ya había viajado, lo borrado vuelve también a los otros dispositivos la próxima vez que se sincronicen.",
             "Sin conexión juegas igual: los cambios esperan en el dispositivo y salen cuando vuelve.",
             "Si cambias lo mismo en dos dispositivos, gana el cambio más reciente según el reloj de cada uno. Por eso te avisa si la hora de un dispositivo va desajustada.",
             "Lo que borras se recuerda durante un año, para que no vuelva desde otro dispositivo. Uno que lleve casi un año sin sincronizar te pregunta antes de juntar.",
@@ -151,7 +151,8 @@ export const esLong: LongTexts = {
         {
           heading: "Qué viaja y qué no",
           items: [
-            "Viajan tus aventuras con su diario, sus notas fijas, sus descripciones y su mesa de juego; el historial de tiradas; tus tablas, tus dados y tus generadores; y lo que borras.",
+            "Viajan tus aventuras con su diario, su estrella, sus notas fijas, sus descripciones y su mesa de juego; el historial de tiradas; tus tablas, tus dados y tus generadores; y lo que borras.",
+            "Si restauras una copia, también viaja: con «Juntar» se añade a lo de todos tus dispositivos, y con «Sustituir todo» todos pasan a tener lo de la copia, y lo posterior se borra en todos (te lo advierte antes). Este cambia al momento y los demás, al sincronizarse; si alguno tenía cambios sin enviar, pueden añadirse a lo de la copia. Para cambiar solo un dispositivo, usa en él antes «Dejar de sincronizar aquí».",
             "También el nombre de cada dispositivo (lo cambias en la tarjeta), cifrado como lo demás, para ver qué dispositivos comparten el código y cuándo se supo de ellos.",
             "No viajan los ajustes de cada dispositivo: tema, modo, idioma, pantalla encendida, tus tablas, dados y oráculo favoritos, el orden de las aventuras, cuál es la activa, las barajadas de cartas ni lo que tengas a medio escribir.",
           ],

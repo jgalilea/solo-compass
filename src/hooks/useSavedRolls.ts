@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { forgetDeletions, recordDeletions } from "../lib/deletions";
+import { recordDeletions, undoDeletions } from "../lib/deletions";
 import {
   createSavedRoll,
   loadSavedRolls,
@@ -133,8 +133,10 @@ export function useSavedRolls() {
   /** Puts a deleted roll (Undo) back. */
   const restoreRoll = useCallback(
     (roll: SavedRoll) => {
-      forgetDeletions([roll.id]);
-      update((prev) => (prev.some((x) => x.id === roll.id) ? prev : [...prev, roll]));
+      undoDeletions([roll.id]);
+      update((prev) =>
+        prev.some((x) => x.id === roll.id) ? prev : [...prev, { ...roll, updatedAt: Date.now() }],
+      );
     },
     [update],
   );

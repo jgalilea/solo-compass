@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { set } from "idb-keyval";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { restoreBackup } from "./backup";
+import { loadMergeData, normalizeMergeData, restoreBackup, saveMergeChanges } from "./backup";
+import { mergeData } from "./backupMerge";
 import { recentDeletions } from "./deletions";
 import { createDiceRollEntry, loadHistory, normalizeHistoryEntry } from "./history";
 import { DICTIONARIES } from "./i18n/allDictionaries";
@@ -184,6 +185,71 @@ describe("recentDeletions", () => {
         now,
       ),
     ).toEqual([{ id: "new", at: now - 10 * day }]);
+  });
+});
+
+describe("a sync's merge", () => {
+  it("keeps what was saved, or deleted, while it was being worked out", async () => {
+    const a = { ...adventure("busy"), notes: "old", notesUpdatedAt: 1 };
+    const doomed = adventure("doomed");
+    await saveAdventureChanges(t, [], [a, doomed]);
+    const before = await loadMergeData(t);
+    // Typed here, and the other one deleted, after that read.
+    await saveAdventureChanges(
+      t,
+      [a, doomed],
+      [{ ...a, notes: "typed just now", notesUpdatedAt: 50 }],
+    );
+    const incoming = normalizeMergeData({
+      adventures: [
+        { ...a, updatedAt: 9 },
+        { ...doomed, updatedAt: 9 },
+      ],
+    });
+    await saveMergeChanges(t, before, mergeData(before, incoming));
+    const stored = await loadAdventures(t);
+    expect(stored.find((x) => x.id === "busy")).toMatchObject({
+      notes: "typed just now",
+      updatedAt: 9,
+    });
+    expect(stored.some((x) => x.id === "doomed")).toBe(false);
+    await saveAdventureChanges(t, stored, []);
+  });
+});
+
+describe("merging a backup", () => {
+  it("doesn't erase what's saved meanwhile", async () => {
+    const known = await loadAdventures(t);
+    const backup = JSON.stringify({
+      app: "solo-compass",
+      schemaVersion: 6,
+      exportedAt: "2026-11-20T18:30:00.000Z",
+      history: [],
+      journal: { adventures: [adventure("from-backup")], entries: [] },
+      settings: {},
+    });
+    // Saves landing all along the restore, as a sync's would.
+    const restoring = restoreBackup(t, backup, "merge");
+    const meanwhile: Adventure[] = [];
+    let done = false;
+    void restoring.then(() => (done = true));
+    for (let i = 0; !done; i++) {
+      const next = adventure(`meanwhile-${i}`);
+      await saveAdventureChanges(t, known, [...known, next]);
+      meanwhile.push(next);
+    }
+    const ids = (await loadAdventures(t)).map((a) => a.id);
+    expect(ids).toEqual(expect.arrayContaining(["from-backup", ...meanwhile.map((a) => a.id)]));
+    await saveAdventureChanges(t, await loadAdventures(t), known);
+  });
+});
+
+describe("a session's date", () => {
+  it("is unknown if no calendar has it", () => {
+    const session = { id: "s", adventureId: "a", timestamp: 1, kind: "session", text: "Uno" };
+    expect(normalizeJournalEntry({ ...session, date: "2025-13-45" })?.date).toBe("");
+    expect(normalizeJournalEntry({ ...session, date: "2025-02-30" })?.date).toBe("");
+    expect(normalizeJournalEntry({ ...session, date: "2024-02-29" })?.date).toBe("2024-02-29");
   });
 });
 

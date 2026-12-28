@@ -11,16 +11,18 @@
  * same content always gives the same one, whichever device built it.
  */
 
-import type { MergeData } from "./backupMerge";
+import { MERGE_RECORD, type MergeData } from "./backupMerge";
+import { isDeletion, newerDeletion } from "./deletions";
 
+/** Deletions first: an upload in parts brings an undone one before the record it brings back. */
 export const SYNC_KINDS = [
+  "deleted",
   "history",
   "adventures",
   "entries",
   "customTables",
   "savedRolls",
   "generators",
-  "deleted",
 ] as const;
 export type SyncKind = (typeof SYNC_KINDS)[number];
 
@@ -110,7 +112,9 @@ function breather(): (() => Promise<void>) | null {
 /**
  * The records the relay doesn't have yet, and the fingerprint of each one
  * sent. Every record is fingerprinted (years of play: a fifth of a second
- * on a modest phone), in slices, so writing meanwhile never stutters.
+ * on a modest phone), in slices, so writing meanwhile never stutters. A
+ * record whose deletion was undone goes again with the undo even if the
+ * relay had it: the other devices may have deleted theirs already.
  */
 export async function changedRecords(
   data: MergeData,
@@ -120,6 +124,7 @@ export async function changedRecords(
   let sliceStart = performance.now();
   const delta = emptyData();
   const sent: Prints = new Map();
+  const restored = new Set<string>();
   for (const kind of SYNC_KINDS) {
     for (const record of data[kind] as { id: string }[]) {
       if (pause && performance.now() - sliceStart > SLICE_MS) {
@@ -127,7 +132,8 @@ export async function changedRecords(
         sliceStart = performance.now();
       }
       const print = fingerprint(record);
-      if (prints.get(key(kind, record.id)) === print) continue;
+      if (prints.get(key(kind, record.id)) === print && !restored.has(record.id)) continue;
+      if (kind === "deleted" && !isDeletion(record)) restored.add(record.id);
       (delta[kind] as unknown[]).push(record);
       sent.set(key(kind, record.id), print);
     }
@@ -156,11 +162,37 @@ export function splitData(data: MergeData, perPart: number): MergeData[] {
 }
 
 /**
+ * Whether a device holding `theirs` would end up with exactly `mine` if
+ * it got it: only then is sending it again worth it. With a tie, where
+ * each device keeps its own, two of them would go on sending for ever.
+ * Only for the kinds an app from before 1.11.5 joins in another way (it
+ * ignores undone deletions, and the dates of names and stars).
+ */
+function outdated(
+  kind: SyncKind,
+  theirs: { id: string },
+  mine: { id: string },
+  print: string,
+): boolean {
+  const merge =
+    kind === "deleted"
+      ? newerDeletion
+      : kind === "adventures" || kind === "history"
+        ? MERGE_RECORD[kind]
+        : null;
+  if (!merge) return false;
+  const joined = (merge as (a: { id: string }, b: { id: string }) => { id: string })(theirs, mine);
+  return fingerprint(joined) === print;
+}
+
+/**
  * The prints once an exchange is done: what was sent is the relay's now;
  * of what came in, a record is too when this device ended up with the
  * same content (it came in as is, or it's what this device had just
- * sent). One kept here over what came in (newer here) stays a change to
- * send; nothing is remembered for records no longer here.
+ * sent). One sent while a different one came in and won goes again: the
+ * others may have read the two in another order. And so does what this
+ * device had sent if another one, not knowing it, sent an older one
+ * (`outdated`). Nothing is remembered for records no longer here.
  */
 export function printsAfter(
   prints: Prints,
@@ -172,13 +204,20 @@ export function printsAfter(
   for (const [k, print] of sent) next.set(k, print);
   for (const kind of SYNC_KINDS) {
     const here = new Map((merged[kind] as { id: string }[]).map((r) => [r.id, r]));
+    const known = new Set<string>();
+    const older = new Set<string>();
     for (const record of incoming[kind] as { id: string }[]) {
       const k = key(kind, record.id);
       const mine = here.get(record.id);
-      if (!mine) continue;
+      // Sent just now: its print is already the one sent.
+      if (!mine || sent.has(k)) continue;
       const print = fingerprint(mine);
-      if (print === fingerprint(record) || print === sent.get(k)) next.set(k, print);
+      if (print === fingerprint(record)) {
+        next.set(k, print);
+        known.add(k);
+      } else if (outdated(kind, record, mine, print)) older.add(k);
     }
+    for (const k of older) if (!known.has(k)) next.delete(k);
   }
   const present = new Set<string>();
   for (const kind of SYNC_KINDS)

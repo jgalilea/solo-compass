@@ -5,7 +5,10 @@ import { createCollection, diffById } from "./collectionStore";
  * rolls, the player's own tables), by id: only so that merging a backup
  * from another device (backupMerge.ts) doesn't bring it back. A deleted
  * item's id is enough; nothing of its content is kept. Undoing a
- * deletion takes it off the list.
+ * deletion doesn't just take it off the list: it may have travelled
+ * already (a sync on leaving the app, a backup), and it would come back
+ * from there and delete it again. So the undo is kept in its place, by
+ * its date, and the newest of the two wins on a merge.
  *
  * One record per id (collectionStore.ts), so two deletions at once
  * never overwrite each other. Best-effort: a failure only means a
@@ -16,18 +19,41 @@ import { createCollection, diffById } from "./collectionStore";
 
 export interface Deletion {
   id: string;
-  /** When it was deleted (ms). */
-  at: number;
+  /** When it was deleted (ms); none if that was undone. */
+  at?: number;
+  /**
+   * When its deletion was undone (ms). Instead of `at`, not beside it:
+   * an app from before undos were kept leaves out a mark with no `at`,
+   * rather than reading it as a deletion.
+   */
+  restoredAt?: number;
+}
+
+/** When it was last deleted or restored. */
+export function markedAt(d: Deletion): number {
+  return d.restoredAt ?? d.at ?? 0;
+}
+
+/** Whether it's gone (not an undone deletion). */
+export function isDeletion(d: Deletion): boolean {
+  return d.restoredAt === undefined;
+}
+
+/** The last thing that happened to it on either side; at the same instant, it's kept. */
+export function newerDeletion(a: Deletion, b: Deletion): Deletion {
+  const diff = markedAt(b) - markedAt(a);
+  return diff > 0 || (diff === 0 && isDeletion(a) && !isDeletion(b)) ? b : a;
 }
 
 const KEEP_FOR = 365 * 24 * 60 * 60 * 1000;
 
-function normalizeDeletion(value: unknown): Deletion | null {
+export function normalizeDeletion(value: unknown): Deletion | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
-  return typeof v.id === "string" && typeof v.at === "number" && Number.isFinite(v.at)
-    ? { id: v.id, at: v.at }
-    : null;
+  if (typeof v.id !== "string") return null;
+  if (typeof v.restoredAt === "number" && Number.isFinite(v.restoredAt))
+    return { id: v.id, restoredAt: v.restoredAt };
+  return typeof v.at === "number" && Number.isFinite(v.at) ? { id: v.id, at: v.at } : null;
 }
 
 const deletionStore = createCollection<Deletion>({
@@ -38,7 +64,7 @@ const deletionStore = createCollection<Deletion>({
 
 /** Only the ones still within the year. */
 export function recentDeletions(deletions: Deletion[], now = Date.now()): Deletion[] {
-  return deletions.filter((d) => d.at > now - KEEP_FOR);
+  return deletions.filter((d) => markedAt(d) > now - KEEP_FOR);
 }
 
 /** The ones still within the year; older ones are dropped from storage on the way. */
@@ -69,7 +95,7 @@ export async function replaceDeletions(deletions: Deletion[]): Promise<void> {
 /** Writes only what changed between the two lists (a sync's merge). */
 export async function saveDeletionChanges(prev: Deletion[], next: Deletion[]): Promise<void> {
   if (typeof window === "undefined") return;
-  await deletionStore.save(diffById(prev, next));
+  await deletionStore.save(diffById(prev, next), { before: prev, merge: newerDeletion });
 }
 
 export function recordDeletions(ids: string[]): void {
@@ -80,9 +106,11 @@ export function recordDeletions(ids: string[]): void {
   });
 }
 
-export function forgetDeletions(ids: string[]): void {
+/** "Undo": they're back, also where the deletion has already arrived. */
+export function undoDeletions(ids: string[]): void {
   if (ids.length === 0 || typeof window === "undefined") return;
-  deletionStore.save({ put: [], remove: ids }).catch(() => {
+  const restoredAt = Date.now();
+  deletionStore.save({ put: ids.map((id) => ({ id, restoredAt })), remove: [] }).catch(() => {
     // Not critical: see above.
   });
 }

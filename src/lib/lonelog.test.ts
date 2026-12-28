@@ -576,6 +576,28 @@ describe("Lonelog 1.7", () => {
   });
 });
 
+describe("round trips that used to lose text", () => {
+  it("pinned notes that open indented keep every line", () => {
+    for (const notes of ["  - sub item\nsecond\nthird", "\n    deep\n  less\nnone"]) {
+      const md = exportAdventureToMarkdown(es, "A", [], notes);
+      expect(parseNotesFromMarkdown(md)).toBe(notes);
+    }
+  });
+
+  it("code fences written in a note are kept", () => {
+    for (const text of ["```", "Antes\n```\nmapa\n```\ndespués", "~~~ mapa"]) {
+      const md = `${formatLine({ kind: "note", text })}\n`;
+      expect(parseMarkdownToEntries(md, "a", 1).map((e) => e.text)).toEqual([text]);
+    }
+  });
+
+  it("a date no calendar has stays as text", () => {
+    const [session, note] = parseMarkdownToEntries("=== Uno ===\n[Date] 2025-13-45\n", "a", 1);
+    expect(session?.date).toBe("");
+    expect(note).toMatchObject({ kind: "note", text: "[Date] 2025-13-45" });
+  });
+});
+
 describe("sectionToLonelog", () => {
   const entries = [
     { ...entry("session", "Session 1", 1), date: "2026-10-03" },

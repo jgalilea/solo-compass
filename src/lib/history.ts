@@ -1,5 +1,5 @@
 import { fixOldD66 } from "./diceNotation";
-import { createCollection, diffById } from "./collectionStore";
+import { createCollection, diffById, type MergeOnto } from "./collectionStore";
 import type { OracleRoll } from "./oracle";
 import type { Dictionary } from "./i18n";
 import { makeId } from "./ids";
@@ -37,7 +37,13 @@ export interface DiceRollEntry {
  * for (logged in its journal, or rolled on its game table); none for a
  * free roll, made with no adventure.
  */
-export type HistoryEntry = (OracleRoll | TableRollEntry | DiceRollEntry) & { adventureId?: string };
+export type HistoryEntry = (OracleRoll | TableRollEntry | DiceRollEntry) & {
+  adventureId?: string;
+  /** When its star was last changed (ms): the newer wins on a merge. */
+  favoriteUpdatedAt?: number;
+  /** When the adventure it's for was last changed by hand (ms), likewise. */
+  adventureUpdatedAt?: number;
+};
 
 /** What a table roll was made with; of an older one, only a d66 can be told (it kept its two dice). */
 export function tableRollDie(
@@ -125,6 +131,10 @@ export function normalizeHistoryEntry(value: unknown): HistoryEntry | null {
   // The adventure it was for, only if it reads as one.
   const clean: HistoryEntry = { ...entry };
   delete clean.adventureId;
+  delete clean.favoriteUpdatedAt;
+  delete clean.adventureUpdatedAt;
+  if (isNumber(v.adventureUpdatedAt)) clean.adventureUpdatedAt = v.adventureUpdatedAt;
+  if (isNumber(v.favoriteUpdatedAt)) clean.favoriteUpdatedAt = v.favoriteUpdatedAt;
   return typeof v.adventureId === "string" && v.adventureId
     ? { ...clean, adventureId: v.adventureId }
     : clean;
@@ -239,10 +249,12 @@ export async function saveHistoryChanges(
   t: Dictionary,
   prev: HistoryEntry[],
   next: HistoryEntry[],
+  /** Joins each one with what's stored by then (a sync's merge). */
+  merge?: MergeOnto<HistoryEntry>["merge"],
 ): Promise<void> {
   if (typeof window === "undefined") return;
   try {
-    await historyStore.save(diffById(prev, next));
+    await historyStore.save(diffById(prev, next), merge && { before: prev, merge });
   } catch {
     throw new HistoryStorageError(t.history.storageSaveError);
   }

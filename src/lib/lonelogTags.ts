@@ -281,10 +281,12 @@ export function formatProgressTag(
   name: string,
   value: number,
   max?: number,
+  details: string[] = [],
 ): string {
   return formatTag(
     kind,
     `${name.replace(/[[\]|]/g, " ").trim()} ${value}${max !== undefined ? `/${max}` : ""}`,
+    details,
   );
 }
 
@@ -1166,7 +1168,7 @@ export function renameInEntry(
 export function snapshotTag(member: CastMember): string {
   const { kind, name, tags, progress } = member;
   if (PROGRESS_KINDS.has(kind) && progress)
-    return formatProgressTag(kind, name, progress.value, progress.max);
+    return formatProgressTag(kind, name, progress.value, progress.max, tags);
   if (kind === "wealth")
     return formatQuantity("wealth", name, String(progress?.value ?? 0), member.owner);
   if (QUANTITY_KINDS.has(kind) && progress)

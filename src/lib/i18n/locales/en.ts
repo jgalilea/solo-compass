@@ -340,7 +340,7 @@ export const en: Dictionary = {
     noBackupYet: "You haven't saved a backup from this device yet.",
     importAllButton: "Restore backup",
     importAllError: "Couldn't read the file. Is it a valid Solo Compass backup?",
-    importAllSuccessReloading: "Restored. Reloading…",
+    importAllRestoring: "Restoring the backup… Keep the app open.",
     shareAllButton: "Send",
     shareAllTitle: "Solo Compass backup",
     restoreChoiceTitle: "What should I do with this backup?",
@@ -353,6 +353,13 @@ export const en: Dictionary = {
       "Deletes this device's history, journal, tables and settings and leaves exactly the backup's. This can't be undone.",
     restoreReplaceConfirm:
       "Are you sure? This device's history, journal, tables and settings are deleted and only the backup's are left. It can't be undone.",
+    restoreReplaceSyncedDescription:
+      "Leaves this and your other synced devices with only what's in the backup. This can't be undone.",
+    restoreReplaceSynced:
+      "Are you sure? This also replaces what's on your other synced devices. Anything newer than the backup is deleted on all of them, and it can't be undone. This device's settings change too.",
+    restoreReplaceSyncedButton: "Yes, replace it on all of them",
+    restoreReplaceSaveFirst: "Save what's here now first",
+    restoreReplaceSaved: "Saved",
     restoreReplaceConfirmButton: "Yes, replace everything",
     restoreReplaceBack: "Rather not",
   },

@@ -37,6 +37,8 @@ export const STALE_AFTER = 335 * DAY;
 const SKEW_MAX_ROUND_TRIP = 10_000;
 /** A first upload goes in parts of this many records. */
 export const RECORDS_PER_PART = 2000;
+/** …and of at most this, sealed: the relay keeps a change in one row, which can't pass 2 MB. */
+export const MAX_PART_BYTES = Math.floor(1.8 * 1024 * 1024);
 /** The changes are folded into the snapshot past this many… */
 const COMPACT_OPS = 100;
 /** …or when they weigh more than the snapshot (and at least this). */
@@ -53,6 +55,8 @@ export interface SyncState {
   closeCodes?: string[];
   /** What the person chose for a device unsynced most of a year. */
   staleChoice?: "merge" | "server";
+  /** Which way of joining its data it was made with (syncEngine.ts, STATE_REV). */
+  rev?: number;
   /** When something last came in from another device: whether another one is in use these days. */
   othersSeenAt?: number;
   /** When this device last told the others it's there, and by which name (syncDevices.ts). */
@@ -62,8 +66,11 @@ export interface SyncState {
 
 export interface SyncDevice {
   loadData(): Promise<MergeData>;
-  /** Writes only what changed from `before` to `after`. */
-  saveChanges(before: MergeData, after: MergeData): Promise<void>;
+  /**
+   * Writes only what changed from `before` to `after`, joined with what's
+   * been saved meanwhile (`exact`: as it is, whatever was there).
+   */
+  saveChanges(before: MergeData, after: MergeData, exact?: boolean): Promise<void>;
   /** What changed, for the screens to read again. */
   announce(kinds: Set<SyncKind>): void;
   saveState(state: SyncState): Promise<void>;
@@ -262,7 +269,13 @@ async function exchangeOrThrow(
   let current: SyncState = { ...state };
   let prints = await device.loadPrints();
 
-  if (current.staleChoice === "server") return takeServerCopy(device, relay, keys, current, now);
+  if (current.staleChoice === "server") {
+    const taken = await takeServerCopy(device, relay, keys, current, now);
+    if (taken) return taken;
+    // There's no copy to keep (the box expired meanwhile): what's here stays, and goes up.
+    current = { ...current, staleChoice: "merge", epoch: null, since: null, gen: 0 };
+    prints = new Map();
+  }
 
   // Most of a year without syncing: what it deleted meanwhile is forgotten,
   // so merging could bring it back. A look first, and the person decides.
@@ -311,8 +324,9 @@ async function exchangeOrThrow(
   let followUp = false;
   let compacted = false;
 
-  for (const [index, part] of parts.entries()) {
-    const ahead = index === 0 ? flying : undefined;
+  let ahead = flying;
+  while (parts.length > 0) {
+    const part = parts.shift()!;
     const op = ahead
       ? ahead.change.op
       : part
@@ -322,11 +336,16 @@ async function exchangeOrThrow(
             ...signed(device, now),
           } satisfies Packet)
         : new Uint8Array();
+    if (part && !ahead && op.length > MAX_PART_BYTES && countRecords(part) > 1) {
+      parts.unshift(...splitData(part, Math.ceil(countRecords(part) / 2)));
+      continue;
+    }
     if (op.length > MAX_REQUEST_BYTES) return { kind: "problem", reason: "full" };
     const started = ahead ? ahead.sentAt : now();
     let result = ahead
       ? await ahead.result
       : await relay(syncRequest(keys, current, op.length), op);
+    ahead = undefined;
     // The box is full: fold its changes into the snapshot, then once more.
     if (!result.ok && result.error === "full" && !compacted) {
       compacted = true;
@@ -453,23 +472,28 @@ async function compact(
   return result.reply.gen;
 }
 
-/** "Keep the server's": this device's data becomes exactly what the relay holds. */
+/**
+ * "Keep the server's": this device's data becomes exactly what the relay
+ * holds. Null if it holds nothing (the box expired and this is a new
+ * one, say): there's no copy to keep, and taking it would empty the device.
+ */
 async function takeServerCopy(
   device: SyncDevice,
   relay: Relay,
   keys: SyncKeys,
   state: SyncState,
   now: () => number,
-): Promise<ExchangeOutcome> {
+): Promise<ExchangeOutcome | null> {
   const pull = await relay(syncRequest(keys, { epoch: null, since: null }, 0));
   if (!pull.ok) return { kind: "failed", error: pull.error, retryAfter: pull.retryAfter };
   if (pull.reply.op !== "sync") return { kind: "failed", error: "bad-reply" };
   const seen: SyncedDevice[] = [];
   const server = mergeData(emptyData(), await openIncoming(keys, pull, seen));
+  if (isEmptyData(server)) return null;
   if (device.devices && seen.length)
     await device.devices.save(mergeDevices(await device.devices.load(), seen, now()));
   const fresh = await device.loadData();
-  await device.saveChanges(fresh, server);
+  await device.saveChanges(fresh, server, true);
   device.announce(changedKinds(fresh, server));
   const prints: Prints = new Map();
   for (const kind of SYNC_KINDS)

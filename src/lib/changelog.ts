@@ -25,6 +25,36 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.11.5",
+    date: "2026-12-28",
+    text: {
+      es: {
+        title: "Capítulo XXVIII, al margen · El escribano repasa las cuentas",
+        items: [
+          "Cambiar el código de sincronización, o dejar de sincronizar, surte efecto aunque justo entonces se esté enviando algo.",
+          "«Deshacer» un borrado lo devuelve también a tus otros dispositivos, aunque la noticia ya hubiera llegado allí.",
+          "Si cambias el nombre de una aventura, la archivas o le pones una estrella, el cambio aguanta aunque sigas jugando en otro dispositivo. Las estrellas de tus tiradas también viajan.",
+          "Lo que escribes justo cuando llega algo de otro dispositivo ya no puede perderse.",
+          "Restaurar una copia con «Sustituir todo» en un dispositivo sincronizado la lleva a todos los demás. Te lo explica antes de tocar nada y te deja guardar una copia de lo que hay.",
+          "Al exportar e importar un diario ya no se pierden las notas fijas que empiezan con sangría ni las líneas de código de una nota, y una fecha imposible no estropea la página web.",
+          "Al continuar en una aventura nueva, los relojes, las pistas de progreso y los temporizadores conservan sus rasgos.",
+        ],
+      },
+      en: {
+        title: "Chapter XXVIII, in the margin · The scribe checks the ledgers",
+        items: [
+          "Changing the sync code, or stopping sync, takes effect even if something is being sent right then.",
+          "“Undo” after deleting something brings it back on your other devices too, even if the news had already reached them.",
+          "Rename an adventure, archive it or give it a star, and the change holds even if you go on playing on another device. Your rolls' stars travel too.",
+          "What you write just as something arrives from another device can no longer be lost.",
+          "Restoring a backup with “Replace everything” on a synced device takes it to all the others. It explains so before touching anything and lets you keep a backup of what's there.",
+          "Exporting and importing a journal no longer loses pinned notes that start indented or a note's code lines, and an impossible date doesn't spoil the web page.",
+          "When you carry on in a new adventure, clocks, tracks and timers keep their traits.",
+        ],
+      },
+    },
+  },
+  {
     version: "1.11.4",
     date: "2026-11-27",
     text: {

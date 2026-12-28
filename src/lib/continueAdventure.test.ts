@@ -8,7 +8,7 @@ import {
   parseNotesFromMarkdown,
   parseDescriptionsFromMarkdown,
 } from "./lonelog";
-import { buildCast, type CastMember } from "./lonelogTags";
+import { buildCast, snapshotTag, type CastMember } from "./lonelogTags";
 import { buildSampleAdventure } from "./sampleAdventure";
 import { loadMeaningTables } from "./tableGames";
 
@@ -69,5 +69,14 @@ describe("carrying on in a new adventure", () => {
     expect(log.entries("b", 5).map((e) => e.text)).toEqual(["Continúa «A»."]);
     expect(log.notes).toBe("");
     expect(log.descriptions).toEqual({});
+  });
+
+  it("clocks, tracks and timers keep their traits", () => {
+    const tags = "[Clock:Ritual 2/6|loud] [Track:Viaje 3/10|lento] [Timer:Luz 3|antorcha]";
+    const note = { id: "e", adventureId: "a", timestamp: 1, kind: "note" as const };
+    const before = buildCast([{ ...note, text: tags }]);
+    const after = buildCast([{ ...note, text: before.map(snapshotTag).join("\n") }]);
+    expect(before.map((m) => m.tags)).toEqual([["loud"], ["lento"], ["antorcha"]]);
+    expect(after.map(state)).toEqual(before.map(state));
   });
 });

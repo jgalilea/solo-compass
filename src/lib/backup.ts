@@ -74,9 +74,11 @@ import {
 import { isBuiltinDie } from "./dice";
 import { loadActiveAdventureId, saveActiveAdventureId } from "./activeAdventure";
 import { saveLastBackupAt } from "./backupReminder";
-import { mergeData, type MergeData } from "./backupMerge";
+import { replacementFor } from "./backupReplace";
+import { MERGE_RECORD, mergeData, type MergeData } from "./backupMerge";
 import {
   loadDeletions,
+  normalizeDeletion,
   recentDeletions,
   replaceDeletions,
   saveDeletionChanges,
@@ -186,12 +188,15 @@ export type RestoreMode = "merge" | "replace";
  * - "replace": this device's history, journal and tables become
  *   exactly the backup's. Settings are restored one by one, silently
  *   skipping any that are invalid, so a single stray field doesn't
- *   block the rest.
+ *   block the rest. `everywhere`: on a device that syncs, dated so that
+ *   it replaces the other devices' too (backupReplace.ts); called within
+ *   the sync's lock (replaceEverywhere in syncEngine.ts).
  */
 export async function restoreBackup(
   t: Dictionary,
   text: string,
   mode: RestoreMode = "replace",
+  everywhere = false,
 ): Promise<void> {
   let parsed: unknown;
   try {
@@ -219,44 +224,44 @@ export async function restoreBackup(
     generators: parsed.generators,
     deleted: parsed.journal.deleted,
   });
-  const incomingHistory = incoming.history;
-  const incomingAdventures = incoming.adventures;
-  const incomingEntries = incoming.entries;
-  // Missing from older backups: then this device's stay as they are.
-  const incomingTables = Array.isArray(parsed.customTables) ? incoming.customTables : null;
-  const incomingRolls = Array.isArray(parsed.savedRolls) ? incoming.savedRolls : null;
-  const incomingGenerators = Array.isArray(parsed.generators) ? incoming.generators : null;
-  const incomingDeleted = incoming.deleted;
-
   if (mode === "merge") {
-    const merged = mergeData(await loadMergeData(t), incoming);
-    await Promise.all([
-      replaceHistory(t, merged.history),
-      replaceAdventures(t, merged.adventures),
-      replaceJournalEntries(t, merged.entries),
-      replaceCustomTables(t, merged.customTables),
-      replaceSavedRolls(t, merged.savedRolls),
-      replaceGenerators(t, merged.generators),
-      replaceDeletions(merged.deleted),
-    ]);
+    // Only the changes: a sync, or another tab, can be saving meanwhile.
+    const before = await loadMergeData(t);
+    await saveMergeChanges(t, before, mergeData(before, incoming));
     announceRestore();
     return;
   }
 
+  // Missing from older backups: then this device's stay as they are.
+  const has = {
+    customTables: Array.isArray(parsed.customTables),
+    savedRolls: Array.isArray(parsed.savedRolls),
+    generators: Array.isArray(parsed.generators),
+  };
+  let next = incoming;
+  if (everywhere) {
+    const here = await loadMergeData(t);
+    next = replacementFor(here, {
+      ...incoming,
+      ...(has.customTables ? {} : { customTables: here.customTables }),
+      ...(has.savedRolls ? {} : { savedRolls: here.savedRolls }),
+      ...(has.generators ? {} : { generators: here.generators }),
+    });
+  }
   await Promise.all([
-    replaceDeletions(incomingDeleted),
-    replaceHistory(t, incomingHistory),
-    replaceAdventures(t, incomingAdventures),
-    replaceJournalEntries(t, incomingEntries),
-    // Older backups have no custom tables: the ones here are kept.
-    incomingTables ? replaceCustomTables(t, incomingTables) : Promise.resolve(),
-    // The same with saved rolls, from before they existed.
-    incomingRolls ? replaceSavedRolls(t, incomingRolls) : Promise.resolve(),
-    incomingGenerators ? replaceGenerators(t, incomingGenerators) : Promise.resolve(),
+    replaceHistory(t, next.history),
+    replaceAdventures(t, next.adventures),
+    replaceJournalEntries(t, next.entries),
+    has.customTables ? replaceCustomTables(t, next.customTables) : Promise.resolve(),
+    has.savedRolls ? replaceSavedRolls(t, next.savedRolls) : Promise.resolve(),
+    has.generators ? replaceGenerators(t, next.generators) : Promise.resolve(),
   ]);
+  // Last, once the rest is in: if that fails, a sync would carry the
+  // deletions to every device without what the backup brings instead.
+  await replaceDeletions(next.deleted);
   announceRestore();
-  // What's here now is exactly that backup: it counts as the latest.
-  const exportedAt = Date.parse(parsed.exportedAt);
+  // What's here now is exactly that backup: it counts as the latest (dated now, if its records are).
+  const exportedAt = everywhere ? Date.now() : Date.parse(parsed.exportedAt);
   if (Number.isFinite(exportedAt)) saveLastBackupAt(exportedAt);
 
   const s = parsed.settings as unknown as Record<string, unknown> | undefined;
@@ -326,36 +331,39 @@ export function normalizeMergeData(raw: { [K in keyof MergeData]?: unknown }): M
       .map(normalizeGenerator)
       .filter((x) => x !== null),
     deleted: recentDeletions(
-      listOf(raw.deleted).filter(
-        (d): d is Deletion =>
-          !!d && typeof (d as Deletion).id === "string" && typeof (d as Deletion).at === "number",
-      ),
+      listOf(raw.deleted)
+        .map(normalizeDeletion)
+        .filter((x) => x !== null),
     ),
   };
 }
 
 /**
  * Writes only what changed from `before` (as loaded) to `after` (a
- * sync's merge), never the whole lists: something saved meanwhile, by
- * this tab or another, isn't written over. Adventures new here go first,
+ * sync's merge), never the whole lists, each record joined with what's
+ * stored by then: something saved meanwhile, by this tab or another,
+ * isn't written over. `exact`: what's stored becomes `after` as it is
+ * (another copy taken whole, not a merge). Adventures new here go first,
  * newest first, like any adventure missing from the saved order.
  */
 export async function saveMergeChanges(
   t: Dictionary,
   before: MergeData,
   after: MergeData,
+  exact = false,
 ): Promise<void> {
+  const merge: Partial<typeof MERGE_RECORD> = exact ? {} : MERGE_RECORD;
   const adventures = orderAdventures(
     after.adventures,
     before.adventures.map((a) => a.id),
   );
   await Promise.all([
-    saveHistoryChanges(t, before.history, after.history),
-    saveAdventureChanges(t, before.adventures, adventures),
-    saveJournalEntryChanges(t, before.entries, after.entries),
-    saveCustomTableChanges(t, before.customTables, after.customTables),
-    saveSavedRollChanges(t, before.savedRolls, after.savedRolls),
-    saveGeneratorChanges(t, before.generators, after.generators),
+    saveHistoryChanges(t, before.history, after.history, merge.history),
+    saveAdventureChanges(t, before.adventures, adventures, merge.adventures),
+    saveJournalEntryChanges(t, before.entries, after.entries, merge.entries),
+    saveCustomTableChanges(t, before.customTables, after.customTables, merge.customTables),
+    saveSavedRollChanges(t, before.savedRolls, after.savedRolls, merge.savedRolls),
+    saveGeneratorChanges(t, before.generators, after.generators, merge.generators),
     saveDeletionChanges(before.deleted, after.deleted),
   ]);
 }
