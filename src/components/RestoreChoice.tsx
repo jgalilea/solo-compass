@@ -64,8 +64,7 @@ export function RestoreChoice({
     }
   }
 
-  if (restoring)
-    return <p className="mt-4 text-sm text-gold">{t.about.importAllRestoring}</p>;
+  if (restoring) return <p className="mt-4 text-sm text-gold">{t.about.importAllRestoring}</p>;
   if (confirmingReplace) {
     return (
       <div
